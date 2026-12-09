@@ -813,7 +813,7 @@ const state = {
     {id:'ep-2', name:'本地媒体', kind:'Local', url:'/media', path:'/media', status:'可用', caps:['list','rename','write']}
   ],
   searchOpen:false, searchQuery:'', wizardOpen:false, wizardStep:0,
-  wizard:{name:'', type:'movie', endpoint:'ep-1', path:'/', policy:'review_all', threshold:'90'},
+  wizard:{name:'', type:'movie', endpoint:'ep-1', path:'/', policy:'review_all', threshold:'90', writeConcurrency:'4'},
   run:{active:false, status:'idle', libId:null, mode:'identify', scanMode:'incremental', stage:'scan', done:0, total:100, logs:[], started:null, result:{scanned:1284,processed:15,skipped:1269,missing:2,merged:4}},
   runTimer:null,
   changesets:[
@@ -2182,7 +2182,7 @@ function saveEndpoint(){
 
 /* ── Wizard ──────────────────────────────────────────────────── */
 function openWizard(){
-  state.wizard = {name:'', type:'movie', endpoint:'ep-1', path:'/', policy:'review_all', threshold:'90'};
+  state.wizard = {name:'', type:'movie', endpoint:'ep-1', path:'/', policy:'review_all', threshold:'90', writeConcurrency:'4'};
   state.wizardStep = 0;
   renderWizard();
 }
@@ -2206,6 +2206,7 @@ function renderWizard(){
     body = `<div class="form-grid">
       <label class="field"><span>执行策略</span><select class="input" id="wiz-policy" data-input="wizard-policy"><option value="review_all" ${w.policy==='review_all'?'selected':''}>全部审核</option><option value="auto" ${w.policy==='auto'?'selected':''}>自动应用高置信度</option></select></label>
       <label class="field"><span>自动应用阈值</span><input class="input" id="wiz-threshold" data-input="wizard-threshold" value="${esc(w.threshold)}" inputmode="numeric"><span class="hint">默认 90；低于审核阈值的条目不进入计划。</span></label>
+      <label class="field"><span>写并发数</span><input class="input" id="wiz-write-concurrency" data-input="wizard-write-concurrency" value="${esc(w.writeConcurrency)}" inputmode="numeric" min="1" max="16"><span class="hint">应用 / 撤销时条目之间的并发数，默认 4；实际受端点上限约束。</span></label>
       <label class="field full"><span>命名模板</span><select class="input" id="wiz-template"><option>默认电影模板 · {{ title }} ({{ year }})</option><option>默认电视剧模板 · SxxExx</option><option>默认动漫模板 · 含集标题</option></select></label>
       <label class="field full"><span>元数据落点</span><select class="input"><option>源目录</option><option>镜像目录</option><option>两者</option></select><span class="hint">镜像需要额外端点与根路径，可在创建后到编辑页配置。</span></label>
     </div>`;
@@ -2213,7 +2214,7 @@ function renderWizard(){
     body = `<div class="form-grid">
       <label class="field"><span>调度</span><select class="input" id="wiz-schedule"><option>关闭</option><option>间隔 · 每 60 分钟</option><option>定时 · 每天 03:00</option></select></label>
       <label class="field"><span>时区</span><select class="input"><option>UTC</option><option>Asia/Shanghai</option></select></label>
-      <div class="field full"><span>摘要</span><div class="panel" style="padding:12px;background:var(--surface-2)"><dl class="kv"><dt>名称</dt><dd>${esc(w.name || '未命名媒体库')}</dd><dt>类型</dt><dd>${esc({movie:'电影',tv:'电视剧',anime:'动漫'}[w.type]||w.type)}</dd><dt>端点</dt><dd>${esc(state.endpoints.find(e=>e.id===w.endpoint)?.name || '—')}</dd><dt>根路径</dt><dd class="mono">${esc(w.path)}</dd><dt>策略</dt><dd>${w.policy==='auto'?'自动应用 ≥ '+w.threshold:'全部审核'}</dd></dl></div></div>
+      <div class="field full"><span>摘要</span><div class="panel" style="padding:12px;background:var(--surface-2)"><dl class="kv"><dt>名称</dt><dd>${esc(w.name || '未命名媒体库')}</dd><dt>类型</dt><dd>${esc({movie:'电影',tv:'电视剧',anime:'动漫'}[w.type]||w.type)}</dd><dt>端点</dt><dd>${esc(state.endpoints.find(e=>e.id===w.endpoint)?.name || '—')}</dd><dt>根路径</dt><dd class="mono">${esc(w.path)}</dd><dt>策略</dt><dd>${w.policy==='auto'?'自动应用 ≥ '+w.threshold:'全部审核'}</dd><dt>写并发</dt><dd>${esc(w.writeConcurrency || '4')}</dd></dl></div></div>
     </div>`;
   }
   openModal({
@@ -2231,11 +2232,13 @@ function readWizardForm(){
   const endpoint = document.getElementById('wiz-endpoint');
   const policy = document.getElementById('wiz-policy');
   const threshold = document.getElementById('wiz-threshold');
+  const writeConcurrency = document.getElementById('wiz-write-concurrency');
   if (name) w.name = name.value.trim();
   if (path) w.path = path.value.trim();
   if (endpoint) w.endpoint = endpoint.value;
   if (policy) w.policy = policy.value;
   if (threshold) w.threshold = threshold.value.trim();
+  if (writeConcurrency) w.writeConcurrency = writeConcurrency.value.trim();
 }
 function wizardNext(){
   readWizardForm();
@@ -2247,6 +2250,13 @@ function wizardNext(){
   if (state.wizardStep === 1 && !state.wizard.path) {
     if (err) { err.hidden = false; err.textContent = '请填写根路径。'; }
     return;
+  }
+  if (state.wizardStep === 2) {
+    const c = Number(state.wizard.writeConcurrency);
+    if (!Number.isInteger(c) || c < 1 || c > 16) {
+      if (err) { err.hidden = false; err.textContent = '写并发数必须是 1–16 的整数。'; }
+      return;
+    }
   }
   state.wizardStep = Math.min(3, state.wizardStep + 1);
   renderWizard();
@@ -2264,7 +2274,8 @@ function wizardCreate(){
     type:{movie:'电影',tv:'电视剧',anime:'动漫'}[state.wizard.type] || '电影',
     typeKey:state.wizard.type,
     endpoint:`${state.endpoints.find(e=>e.id===state.wizard.endpoint)?.name || '端点'} · ${state.wizard.path}`,
-    path:state.wizard.path, count:0, lastRun:'尚未运行', policy:state.wizard.policy, cover:[]
+    path:state.wizard.path, count:0, lastRun:'尚未运行', policy:state.wizard.policy, cover:[],
+    writeConcurrency:Number(state.wizard.writeConcurrency) || 4
   };
   libraries.push(lib);
   state.libraryId = lib.id;
