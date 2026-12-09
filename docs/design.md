@@ -290,7 +290,7 @@ Override（按 Library + 指纹）
 | 表 | 关键字段 |
 |---|---|
 | `endpoints` | id, name, kind, base_url, root_path, credentials_enc, enabled, created_at |
-| `libraries` | id, name, endpoint_id, root_path, media_type, naming_template_id, provider_priority_json, apply_policy, auto_threshold, review_threshold, scan_options_json, strm_options_json, enabled |
+| `libraries` | id, name, endpoint_id, root_path, media_type, naming_template_id, provider_priority_json, apply_policy, auto_threshold, review_threshold, write_concurrency, scan_options_json, strm_options_json, enabled |
 | `media_items` | id, library_id, parent_id (FK → media_items.id), kind, source_path, parsed_title, year, season, episode_start, episode_end, fingerprint, status, confidence, match_provider, match_id, metadata_json, updated_at |
 | `media_files` | id, item_id, path, role, size, mtime_ms, hash, last_seen_at, missing_since |
 | `candidates` | id, item_id, provider, provider_id, score, feature_json, raw_json, selected |
@@ -799,7 +799,8 @@ class MediaEndpoint(Protocol):
 
 ### 9.3 执行与恢复
 
-- 顺序执行操作；同一媒体条目的操作成组，组内失败则回滚该组已执行的操作（尽力而为），组间互不影响。
+- 条目之间按媒体库 `write_concurrency` 并发（实际并发受端点上限封顶）；同一媒体条目的操作成组、组内保持顺序，组内失败则尽力回滚该组已执行的操作，组间互不影响。
+- 每个操作独立短事务与状态 CAS；允许多个 `running` 操作并存。
 - 每个操作成功后立即写入 `inverse_json` 与 `applied_at`，避免进程崩溃后无法撤销。
 - 进程重启：
   - `running` 的运行标记为 `interrupted`；
@@ -814,7 +815,7 @@ class MediaEndpoint(Protocol):
 
 ### 9.4 撤销
 
-- 逆序执行反向操作。
+- 同一条目内按相反顺序执行反向操作；条目之间按同一 `write_concurrency` 并发。
 - 只撤销仍处于「已知状态」的操作：
   - 重命名 / 移动：目标存在且源不存在 → 可逆；否则跳过并报告。
   - 覆盖写入：从备份恢复。
@@ -869,7 +870,7 @@ backend/
 | POST | `/api/auth/login` | 单用户登录，返回会话 |
 | POST | `/api/auth/logout` | 退出 |
 | GET | `/api/libraries` | 媒体库列表 |
-| POST | `/api/libraries` | 创建媒体库（含端点、类型、模板、策略） |
+| POST | `/api/libraries` | 创建媒体库（含端点、类型、模板、策略、写并发数） |
 | PATCH | `/api/libraries/{id}` | 更新配置 |
 | POST | `/api/libraries/{id}/test` | 测试端点连通性与能力 |
 | POST | `/api/runs` | 创建识别运行（`library_id`；`scan_mode`：`incremental` 默认 / `full`）：扫描 → 解析 → 刮削 |
@@ -903,7 +904,7 @@ backend/
 
 - 单进程 asyncio 执行器，DB 持久化任务状态。
 - 启动时恢复 / 标记中断任务；MVP 全局单运行（同一媒体库的识别运行与应用天然串行），后续可提高为按库串行。
-- 识别运行按扫描 / 解析 / 刮削阶段执行，阶段内按条目 / 刮削单元并发（Provider 请求受 semaphore 限制，文件操作按端点串行或低并发）。
+- 识别运行按扫描 / 解析 / 刮削阶段执行，阶段内按条目 / 刮削单元并发；Provider 请求受 semaphore 限制，写操作按媒体库 `write_concurrency` 在条目之间并发、条目内保序。
 - `scan_mode=incremental` 时解析 / 刮削只处理变化条目；`scan_mode=full` 时处理全部条目，Provider 缓存仍然生效。
 - 进度写入 DB + 内存事件总线；SSE 订阅者按 `run_id` 接收。
 - 取消标志在阶段与条目之间检查。
@@ -1086,6 +1087,7 @@ services:
 | **大库性能** | 扫描 / 刮削慢 | 增量扫描、分页、索引、Provider 并发上限 |
 | **撤销不完整** | 用户不信任 | 组内回滚、备份、明确报告无法撤销的条目 |
 | **外部并发修改** | 应用时文件已变 | 预检 + 指纹校验；失败条目重新扫描 |
+| **并发写冲突** | 条目之间按 `write_concurrency` 并发导致同目标竞争 | 同一条目内保序；端点上限封顶；每操作 CAS + 幂等 |
 | **扫描误判删除** | 文件被临时标记 `missing` | 仅成功完整列出的目录做删除判定；OpenList `stat` 二次确认；软删除可恢复 |
 | **外部重命名误合并** | 不同文件被并成同一条目 | 内容键 + 扩展名 + 季集号 + 一对一约束；有歧义时不合并，回退为删除 + 新增 |
 | **全量扫描耗时 / Provider 限流** | 大库全量识别慢、触发限流 | 默认增量；全量用于首次 / 修复；Provider 缓存 + 并发上限 + 进度提示 |
