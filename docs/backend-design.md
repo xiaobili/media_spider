@@ -1492,6 +1492,187 @@ interface RunCancelAckDTO {
 }
 ```
 
+**条目**
+
+```ts
+interface ItemMetadataDTO {
+  title: string;
+  original_title: string | null;
+  year: number | null;
+  overview: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  genres: string[];
+  runtime_minutes: number | null;
+  rating: number | null;
+  provider: ProviderName;
+  provider_id: string;
+  extra: Record<string, unknown> | null;
+}
+
+interface CandidateDTO {
+  id: string;
+  provider: ProviderName;
+  provider_id: string;
+  score: number;
+  selected: boolean;
+  title: string;
+  year: number | null;
+  overview: string | null;
+  poster_url: string | null;
+}
+
+interface ItemFileDTO {
+  id: string;
+  path: string;
+  role: FileRole;
+  size: number | null;
+  mtime_ms: number | null;
+  hash: string | null;
+  last_seen_at: string;
+  missing_since: string | null;
+}
+
+interface ItemSummaryDTO {
+  id: string;
+  library_id: string;
+  parent_id: string | null;
+  kind: ItemKind;
+  source_path: string;
+  display_path: string;
+  title: string | null;
+  year: number | null;
+  season: number | null;
+  episode_start: number | null;
+  episode_end: number | null;
+  status: ItemStatus;
+  confidence: number | null;
+  provider: ProviderName | null;
+  provider_id: string | null;
+  updated_at: string;
+}
+
+interface ItemDetailDTO extends ItemSummaryDTO {
+  metadata: ItemMetadataDTO | null;
+  children: ItemSummaryDTO[];
+  files: ItemFileDTO[];
+  candidates: CandidateDTO[];
+  created_at: string;
+}
+```
+
+**变更单**
+
+```ts
+interface ChangeSetStatsDTO {
+  selected: number;
+  items: number;
+  ops: number;
+  skipped_noop: number;
+  auto: number;
+  review: number;
+}
+
+interface ChangeOpDTO {
+  id: string;
+  item_id: string | null;
+  kind: ChangeOpKind;
+  role: FileRole | null;
+  source_path: string | null;
+  target_path: string | null;
+  confidence: number | null;
+  reason: string | null;
+  status: ChangeOpStatus;
+  error: string | null;
+  applied_at: string | null;
+}
+
+interface ChangeSetSummaryDTO {
+  id: string;
+  library_id: string;
+  status: ChangeSetStatus;
+  policy: ApplyPolicy;
+  stats: ChangeSetStatsDTO;
+  created_at: string;
+  applied_at: string | null;
+  undone_at: string | null;
+}
+
+interface ChangeSetDTO extends ChangeSetSummaryDTO {
+  operations: ChangeOpDTO[];
+}
+
+interface ChangeSetAckDTO {
+  id: string;
+  status: "applying" | "undoing";
+}
+```
+
+**设置**
+
+```ts
+interface CleanupSettingsDTO {
+  log_retention_runs: number;
+  backup_retention_days: number;
+  backup_retention_bytes: number;
+}
+
+interface GeneralSettingsDTO {
+  log_level: LogLevel;
+  tz: string;
+  cleanup: CleanupSettingsDTO;
+}
+
+interface ProviderConfigDTO {
+  provider: ProviderName;
+  enabled: boolean;
+  priority: number;
+  credentials_configured: boolean;
+  credentials_masked: string | null;
+}
+
+interface NamingTemplateDTO {
+  id: string;
+  name: string;
+  media_type: MediaType;
+  template: string;
+  is_default: boolean;
+}
+
+interface EmbyLibraryMappingDTO {
+  library_id: string;
+  emby_library: string;
+  emby_item_id: string | null;
+}
+
+interface EmbySettingsDTO {
+  base_url: string | null;
+  api_key_configured: boolean;
+  api_key_masked: string | null;
+  library_mappings: EmbyLibraryMappingDTO[];
+}
+
+interface SettingsDTO {
+  general: GeneralSettingsDTO;
+  providers: ProviderConfigDTO[];
+  templates: NamingTemplateDTO[];
+  emby: EmbySettingsDTO;
+}
+```
+
+**健康**
+
+```ts
+interface HealthDTO {
+  status: "ok" | "degraded";
+  version: string;
+  db: "ok" | "error";
+  migrations: "current" | "pending" | "failed";
+  worker: "idle" | "running" | "stopped";
+  needs_setup: boolean;
+}
+```
+
 ---
 
 ## 8. 服务层与流水线设计
