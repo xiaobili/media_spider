@@ -1673,6 +1673,86 @@ interface HealthDTO {
 }
 ```
 
+#### 7.11.3 SSE 事件 DTO
+
+```ts
+interface SseProgressDataDTO {
+  stage: RunStage;
+  done: number;
+  total: number;
+  percent: number;
+  stats: RunStatsDTO;
+}
+
+interface SseLogDataDTO {
+  id: string;
+  level: LogLevel;
+  message: string;
+  at: string;
+}
+
+interface SseDoneDataDTO {
+  status: RunStatus;
+  stats: RunStatsDTO;
+  error: string | null;
+}
+
+type SseEvent =
+  | { event: "snapshot"; data: RunDTO }
+  | { event: "progress"; data: SseProgressDataDTO }
+  | { event: "log"; data: SseLogDataDTO }
+  | { event: "done"; data: SseDoneDataDTO }
+  | { event: "heartbeat"; data: Record<string, never> };
+```
+
+SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: <JSON>`；`snapshot` 的 `data` 是完整 `RunDTO`。
+
+#### 7.11.4 端点 → 响应 DTO 映射
+
+| 方法 | 路径 | 成功状态 | 响应 DTO |
+|---|---|---:|---|
+| POST | `/api/auth/setup` | 201 | `AuthSessionDTO` |
+| POST | `/api/auth/login` | 200 | `AuthSessionDTO` |
+| POST | `/api/auth/logout` | 204 | 无 body |
+| GET | `/api/auth/me` | 200 | `MeDTO` |
+| GET | `/api/endpoints` | 200 | `PageDTO<EndpointDTO>` |
+| POST | `/api/endpoints` | 201 | `EndpointDTO` |
+| PATCH | `/api/endpoints/{id}` | 200 | `EndpointDTO` |
+| DELETE | `/api/endpoints/{id}` | 204 | 无 body |
+| POST | `/api/endpoints/{id}/test` | 200 | `EndpointTestDTO` |
+| POST | `/api/endpoints/{id}/refresh-capabilities` | 200 | `EndpointCapabilitiesDTO` |
+| GET | `/api/libraries` | 200 | `PageDTO<LibraryDTO>` |
+| POST | `/api/libraries` | 201 | `LibraryDTO` |
+| GET | `/api/libraries/{id}` | 200 | `LibraryDTO` |
+| PATCH | `/api/libraries/{id}` | 200 | `LibraryDTO` |
+| DELETE | `/api/libraries/{id}` | 204 | 无 body |
+| POST | `/api/libraries/{id}/test` | 200 | `LibraryTestDTO` |
+| POST | `/api/libraries/{id}/runs` | 202 | `RunAcceptedDTO` |
+| POST | `/api/runs` | 202 | `RunAcceptedDTO` |
+| GET | `/api/runs` | 200 | `PageDTO<RunDTO>` |
+| GET | `/api/runs/{id}` | 200 | `RunDTO` |
+| GET | `/api/runs/{id}/events` | 200 | `text/event-stream` + `SseEvent` |
+| POST | `/api/runs/{id}/cancel` | 202 | `RunCancelAckDTO` |
+| GET | `/api/items` | 200 | `PageDTO<ItemSummaryDTO>` |
+| GET | `/api/items/{id}` | 200 | `ItemDetailDTO` |
+| POST | `/api/items/{id}/scan` | 202 | `RunAcceptedDTO` |
+| POST | `/api/items/{id}/match` | 200 | `ItemDetailDTO` |
+| POST | `/api/changesets` | 201 | `ChangeSetDTO` |
+| GET | `/api/changesets` | 200 | `PageDTO<ChangeSetSummaryDTO>` |
+| GET | `/api/changesets/{id}` | 200 | `ChangeSetDTO` |
+| PATCH | `/api/changesets/{id}/operations/{op_id}` | 200 | `ChangeOpDTO` |
+| POST | `/api/changesets/{id}/apply` | 202 | `ChangeSetAckDTO` |
+| POST | `/api/changesets/{id}/undo` | 202 | `ChangeSetAckDTO` |
+| GET | `/api/settings` | 200 | `SettingsDTO` |
+| PUT | `/api/settings/providers` | 200 | `ProviderConfigDTO[]` |
+| PUT | `/api/settings/templates` | 200 | `NamingTemplateDTO[]` |
+| PUT | `/api/settings/emby` | 200 | `EmbySettingsDTO` |
+| PUT | `/api/settings/general` | 200 | `GeneralSettingsDTO` |
+| GET | `/api/health` | 200 | `HealthDTO` |
+| GET | `/api/stream/{token}` | 302 | 无 body |
+
+所有非 2xx JSON 响应统一为 `ApiErrorDTO`；204 与 302 无 body。
+
 ---
 
 ## 8. 服务层与流水线设计
