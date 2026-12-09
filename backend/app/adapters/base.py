@@ -1,0 +1,64 @@
+"""Endpoint protocol shared by local and OpenList adapters."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from app.core.paths import join_logical_path
+from app.domain.values import FileInfo
+
+
+@dataclass(frozen=True, slots=True)
+class EndpointCapabilities:
+    list: bool
+    stat: bool
+    mkdir: bool
+    rename: bool
+    move: bool
+    upload: bool
+    write_text: bool
+    delete: bool
+    hash: bool
+    playback_url: bool
+    driver: str
+    concurrency_limit: int = 4
+
+
+@dataclass(frozen=True, slots=True)
+class DirPage:
+    path: str
+    entries: tuple[FileInfo, ...]
+    page: int
+    page_size: int
+    total: int
+
+
+class MediaEndpoint(Protocol):
+    endpoint_id: str
+
+    async def capabilities(self, refresh: bool = False) -> EndpointCapabilities: ...
+
+    async def list_dir(self, path: str, page: int = 1, page_size: int = 200) -> DirPage: ...
+
+    async def stat(self, path: str) -> FileInfo | None: ...
+
+    async def read_bytes(self, path: str, limit: int) -> bytes: ...
+
+    async def mkdir(self, path: str) -> None: ...
+
+    async def rename(self, source: str, target: str) -> None: ...
+
+    async def move(self, source: str, target: str) -> None: ...
+
+    async def upload(self, local_path: Path, target: str) -> None: ...
+
+    async def write_text(self, target: str, content: str) -> None: ...
+
+    async def delete(self, path: str) -> None: ...
+
+    async def hash_file(self, path: str) -> str | None: ...
+
+
+def build_endpoint_path(endpoint_root: str, library_root: str, logical_path: str) -> str:
+    """Compose the adapter-facing path from endpoint, library and logical roots."""
+    return join_logical_path(endpoint_root, library_root, logical_path)

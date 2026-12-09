@@ -1,0 +1,288 @@
+"""Item listing, detail, single-item scan and manual match."""
+
+from typing import Any, Literal, cast
+
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import (
+    AuthContext,
+    get_db_session,
+    get_settings,
+    require_csrf,
+    require_user,
+)
+from app.api.mappers import run_accepted
+from app.api.schemas import (
+    CandidateDTO,
+    FileRoleLiteral,
+    ItemDetailDTO,
+    ItemFileDTO,
+    ItemKindLiteral,
+    ItemMatchDTO,
+    ItemMetadataDTO,
+    ItemStatusLiteral,
+    ItemSummaryDTO,
+    PageDTO,
+    ProviderNameLiteral,
+    RunAcceptedDTO,
+)
+from app.core.config import Settings
+from app.core.crypto import SecretCipher
+from app.core.errors import AppError, ErrorCode, NotFoundError, ValidationError
+from app.core.paths import join_logical_path
+from app.db.models import Candidate, Library, MediaFile, MediaItem
+from app.domain.enums import ItemKind
+from app.pipeline.scraper import Scraper
+from app.providers.registry import build_providers, close_providers
+from app.services import run_service
+
+router = APIRouter(prefix="/api/items", tags=["items"])
+
+
+def _display_path(library: Library, item: MediaItem) -> str:
+    return join_logical_path(library.root_path, item.source_path)
+
+
+def _summary(item: MediaItem, library: Library) -> ItemSummaryDTO:
+    return ItemSummaryDTO(
+        id=item.id,
+        library_id=item.library_id,
+        parent_id=item.parent_id,
+        kind=cast(ItemKindLiteral, item.kind),
+        source_path=item.source_path,
+        display_path=_display_path(library, item),
+        title=item.parsed_title,
+        year=item.year,
+        season=item.season,
+        episode_start=item.episode_start,
+        episode_end=item.episode_end,
+        status=cast(ItemStatusLiteral, item.status),
+        confidence=item.confidence,
+        provider=cast(ProviderNameLiteral, item.match_provider)
+        if item.match_provider
+        else None,
+        provider_id=item.match_id,
+        updated_at=item.updated_at,
+    )
+
+
+def _metadata(item: MediaItem) -> ItemMetadataDTO | None:
+    payload = item.metadata_json or {}
+    if not payload.get("title"):
+        return None
+    try:
+        return ItemMetadataDTO.model_validate(payload)
+    except PydanticValidationError:
+        return None
+
+
+def _file_dto(media_file: MediaFile) -> ItemFileDTO:
+    return ItemFileDTO(
+        id=media_file.id,
+        path=media_file.path,
+        role=cast(FileRoleLiteral, media_file.role),
+        size=media_file.size,
+        mtime_ms=media_file.mtime_ms,
+        hash=media_file.hash,
+        last_seen_at=media_file.last_seen_at,
+        missing_since=media_file.missing_since,
+    )
+
+
+def _candidate_dto(candidate: Candidate) -> CandidateDTO:
+    raw = candidate.raw_json or {}
+    features = candidate.feature_json or {}
+    return CandidateDTO(
+        id=candidate.id,
+        provider=cast(ProviderNameLiteral, candidate.provider),
+        provider_id=candidate.provider_id,
+        score=candidate.score,
+        selected=candidate.selected,
+        title=str(raw.get("title") or ""),
+        year=raw.get("year") if isinstance(raw.get("year"), int) else None,
+        overview=raw.get("overview") if isinstance(raw.get("overview"), str) else None,
+        poster_url=raw.get("poster_url")
+        if isinstance(raw.get("poster_url"), str)
+        else None,
+        reason=features.get("reason")
+        if isinstance(features.get("reason"), str)
+        else None,
+    )
+
+
+async def _get_library(db: AsyncSession, library_id: str) -> Library:
+    library = await db.get(Library, library_id)
+    if library is None:
+        raise NotFoundError("媒体库不存在")
+    return library
+
+
+async def _get_item(db: AsyncSession, item_id: str) -> MediaItem:
+    item = await db.get(MediaItem, item_id)
+    if item is None:
+        raise NotFoundError("条目不存在")
+    return item
+
+
+async def _detail(db: AsyncSession, item: MediaItem, library: Library) -> ItemDetailDTO:
+    children = (
+        await db.scalars(
+            select(MediaItem)
+            .where(MediaItem.parent_id == item.id)
+            .order_by(MediaItem.kind, MediaItem.season, MediaItem.episode_start)
+        )
+    ).all()
+    files = (
+        await db.scalars(
+            select(MediaFile)
+            .where(MediaFile.item_id == item.id)
+            .order_by(MediaFile.path)
+        )
+    ).all()
+    candidates = (
+        await db.scalars(
+            select(Candidate)
+            .where(Candidate.item_id == item.id)
+            .order_by(Candidate.score.desc())
+        )
+    ).all()
+    summary = _summary(item, library)
+    return ItemDetailDTO(
+        **summary.model_dump(),
+        metadata=_metadata(item),
+        children=[_summary(child, library) for child in children],
+        files=[_file_dto(media_file) for media_file in files],
+        candidates=[_candidate_dto(candidate) for candidate in candidates],
+        created_at=item.created_at,
+    )
+
+
+@router.get("", response_model=PageDTO[ItemSummaryDTO])
+async def list_items(
+    library_id: str = Query(...),
+    kind: list[ItemKindLiteral] | None = Query(default=None),
+    status_values: list[ItemStatusLiteral] | None = Query(default=None, alias="status"),
+    parent_id: str | None = Query(default=None),
+    include_children: bool = Query(default=False),
+    include_missing: bool = Query(default=False),
+    q: str | None = Query(default=None),
+    sort: Literal["updated_desc", "confidence_asc", "title_asc"] = Query(
+        default="updated_desc"
+    ),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    context: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> PageDTO[ItemSummaryDTO]:
+    library = await _get_library(db, library_id)
+
+    conditions = [MediaItem.library_id == library_id]
+    if kind:
+        conditions.append(MediaItem.kind.in_(list(kind)))
+    elif not include_children and parent_id is None:
+        conditions.append(MediaItem.kind.in_([ItemKind.MOVIE.value, ItemKind.TV.value]))
+    if status_values:
+        conditions.append(MediaItem.status.in_(list(status_values)))
+    elif not include_missing:
+        conditions.append(MediaItem.status != "missing")
+    if parent_id is not None:
+        conditions.append(MediaItem.parent_id == parent_id)
+    if q:
+        pattern = f"%{q}%"
+        conditions.append(
+            or_(
+                MediaItem.parsed_title.ilike(pattern),
+                MediaItem.source_path.ilike(pattern),
+            )
+        )
+
+    total = await db.scalar(
+        select(func.count()).select_from(MediaItem).where(*conditions)
+    )
+    ordering: Any
+    if sort == "confidence_asc":
+        ordering = MediaItem.confidence.asc()
+    elif sort == "title_asc":
+        ordering = MediaItem.parsed_title.asc()
+    else:
+        ordering = MediaItem.updated_at.desc()
+    rows = (
+        await db.scalars(
+            select(MediaItem)
+            .where(*conditions)
+            .order_by(ordering)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return PageDTO(
+        items=[_summary(item, library) for item in rows],
+        page=page,
+        page_size=page_size,
+        total=int(total or 0),
+    )
+
+
+@router.get("/{item_id}", response_model=ItemDetailDTO)
+async def get_item(
+    item_id: str,
+    context: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> ItemDetailDTO:
+    item = await _get_item(db, item_id)
+    library = await _get_library(db, item.library_id)
+    return await _detail(db, item, library)
+
+
+@router.post("/{item_id}/scan", response_model=RunAcceptedDTO, status_code=202)
+async def scan_item(
+    item_id: str,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_db_session),
+) -> RunAcceptedDTO:
+    item = await _get_item(db, item_id)
+    if item.kind not in (ItemKind.MOVIE.value, ItemKind.TV.value):
+        raise ValidationError("单条目扫描只支持 movie / tv")
+    run = await run_service.create_run(
+        db,
+        library_id=item.library_id,
+        scope_item_id=item.id,
+        max_concurrent_runs=settings.max_concurrent_runs,
+    )
+    runner = request.app.state.runner
+    if runner is not None:
+        runner.wake()
+    return run_accepted(run)
+
+
+@router.post("/{item_id}/match", response_model=ItemDetailDTO)
+async def match_item(
+    item_id: str,
+    payload: ItemMatchDTO,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ItemDetailDTO:
+    item = await _get_item(db, item_id)
+    if item.kind not in (ItemKind.MOVIE.value, ItemKind.TV.value):
+        raise ValidationError("只能对 movie / tv 条目人工匹配")
+    library = await _get_library(db, item.library_id)
+
+    secret = getattr(request.app.state, "secret_key", None)
+    if not secret:
+        raise AppError(code=ErrorCode.SECRET_KEY_MISSING)
+    providers = await build_providers(db, SecretCipher(secret))
+    try:
+        await Scraper(db, providers).manual_match(
+            item, library, payload.provider, payload.provider_id
+        )
+        await db.commit()
+    finally:
+        await close_providers(providers)
+
+    return await _detail(db, item, library)

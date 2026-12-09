@@ -1,0 +1,53 @@
+from app.domain.enums import Layout, MediaType
+from app.pipeline.parser import detect_layout, parse_file
+
+
+def test_detect_layouts() -> None:
+    assert detect_layout("/Movie/1080p.mkv", MediaType.MOVIE) == Layout.MOVIE
+    assert detect_layout("/Show/01.mkv", MediaType.TV) == Layout.TV_FLAT
+    assert detect_layout("/Show/Season 01/01.mkv", MediaType.TV) == Layout.TV_SEASON
+    assert detect_layout("/Show/S02/01.mkv", MediaType.TV) == Layout.TV_SEASON
+    assert detect_layout("/Show/01.mkv", MediaType.ANIME) == Layout.ANIME_RELEASE
+
+
+def test_year_is_taken_from_parent_directory() -> None:
+    parsed = parse_file("/Movie (2023)/1080p.mkv", MediaType.MOVIE)
+
+    assert parsed.title == "Movie"
+    assert parsed.year == 2023
+
+
+def test_movie_does_not_infer_episode_from_resolution() -> None:
+    parsed = parse_file("/Movie/1080p.mkv", MediaType.MOVIE)
+
+    assert parsed.episode_start is None
+    assert "episode missing" not in parsed.warnings
+
+
+def test_missing_episode_adds_warning() -> None:
+    parsed = parse_file("/Show/no-episode-here.mkv", MediaType.TV)
+
+    assert parsed.episode_start is None
+    assert "episode missing" in parsed.warnings
+
+
+def test_leading_digit_fallback() -> None:
+    parsed = parse_file("/Show/07.mkv", MediaType.TV)
+
+    assert parsed.title == "Show"
+    assert parsed.episode_start == 7
+    assert parsed.episode_end == 7
+
+
+def test_multi_episode_range() -> None:
+    parsed = parse_file("/Show/01-02.mkv", MediaType.TV)
+
+    assert parsed.episode_start == 1
+    assert parsed.episode_end == 2
+
+
+def test_season_number_from_directory_overrides_guessit() -> None:
+    parsed = parse_file("/Show/Season 03/S03E04.mkv", MediaType.TV)
+
+    assert parsed.season == 3
+    assert parsed.episode_start == 4

@@ -1,0 +1,43 @@
+- path: /奥德赛/1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1.mkv
+  media_type: movie
+  expected:
+    layout: movie
+    title: 奥德赛
+    year: null
+    resolution: 1080p
+    source: Blu-ray
+    video_codec: H.264
+    season: null
+    episode_start: null
+
+- path: /泥面人/2026.4KSDR.中英字幕.mp4
+  media_type: movie
+  expected:
+    layout: movie
+    title: 泥面人
+    year: 2026
+    resolution: 2160p
+    subtitle_tags: [中英字幕]
+    release_group: null
+
+- path: /泥面人/4K.HDR.杜比视界.mkv
+  media_type: movie
+  expected:
+    layout: movie
+    title: 泥面人
+    year: null
+    resolution: 2160p
+    dynamic_range: DV
+
+- path: /生化危机：爆发夜/Resident.Evil.2026.2026.1080p.AMZN.WEB-DL.EAC3.H265.中英字幕.mp4
+  media_type: movie
+  expected:
+    layout: movie
+    title: 生化危机：爆发夜
+    original_title: Resident Evil
+    year: 2026
+    resolution: 1080p
+    source: Web
+    video_codec: H.265
+    subtitle_tags: [中英字幕]
+    release_group: null

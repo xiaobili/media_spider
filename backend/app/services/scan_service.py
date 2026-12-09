@@ -1,0 +1,520 @@
+"""Apply a scan result to media items and files."""
+
+from collections import defaultdict
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import ValidationError
+from app.core.paths import join_logical_path
+from app.core.time import utc_now_iso
+from app.db.models import Endpoint, Library, MediaFile, MediaItem, Run
+from app.domain.enums import ItemKind, ItemStatus, Layout, MediaType
+from app.domain.values import compute_fingerprint
+from app.pipeline.parser import ParsedFile, parse_file, season_dir_index
+from app.pipeline.reconciler import (
+    RecordedFile,
+    ScanDiff,
+    ScannedFile,
+    reconcile,
+)
+from app.pipeline.scanner import (
+    Scanner,
+    ScanOptions,
+    companion_role,
+    logical_path,
+)
+from app.services.endpoint_service import build_adapter
+
+
+@dataclass(slots=True)
+class ScanStats:
+    scanned: int = 0
+    processed: int = 0
+    skipped: int = 0
+    missing: int = 0
+    merged: int = 0
+    parsed: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return asdict(self)
+
+
+def _dirname(path: str) -> str:
+    parent, _, _ = path.rpartition("/")
+    return parent or "/"
+
+
+def _stem(path: str) -> str:
+    name = path.rpartition("/")[2]
+    return name.rsplit(".", 1)[0] if "." in name else name
+
+
+def _derive_dirs(parsed: ParsedFile, path: str) -> tuple[str, str | None]:
+    segments = [segment for segment in path.split("/") if segment]
+    if parsed.layout == Layout.TV_SEASON:
+        dirs = segments[:-1]
+        index = season_dir_index(dirs)
+        if index is not None:
+            show = "/" + "/".join(dirs[:index]) if index > 0 else "/"
+            season = "/" + "/".join(dirs[: index + 1])
+            return show, season
+    if parsed.layout == Layout.ANIME_RELEASE and len(segments) > 1:
+        return "/" + segments[0], None
+    return _dirname(path), None
+
+
+class ScanService:
+    def __init__(self, db: AsyncSession) -> None:
+        self.db = db
+
+    async def execute(self, run: Run, library: Library, endpoint: Endpoint) -> ScanStats:
+        media_type = MediaType(library.media_type)
+        options = ScanOptions.from_dict(library.scan_options_json)
+        adapter = build_adapter(endpoint)
+        library_root = join_logical_path(endpoint.root_path, library.root_path)
+        scope_item = await self._load_scope(run, library)
+
+        scan_root = (
+            join_logical_path(library_root, scope_item.source_path)
+            if scope_item is not None
+            else library_root
+        )
+        scan_result = await Scanner(adapter, options).scan(scan_root)
+
+        def to_logical(path: str) -> str:
+            return logical_path(path, library_root)
+
+        scanned = [
+            ScannedFile(
+                path=to_logical(info.path),
+                size=info.size,
+                mtime_ms=info.mtime_ms,
+                hash=info.hash,
+                role="video" if info.path in scan_result.videos else companion_role(info.path),
+                is_video=info.path in scan_result.videos,
+            )
+            for info in scan_result.files.values()
+        ]
+        recorded = await self._load_recorded(library.id, scope_item)
+        diff = reconcile(
+            scanned,
+            recorded,
+            ok_dirs=[to_logical(path) for path in scan_result.ok_dirs],
+            blocked_dirs=[
+                to_logical(path)
+                for path in frozenset(scan_result.failed_dirs | scan_result.skipped_dirs)
+            ],
+            parse_fn=lambda path: parse_file(path, media_type),
+        )
+
+        stats = ScanStats(scanned=len(scanned), merged=len(diff.merged), missing=len(diff.missing))
+        stats.processed, stats.parsed = await self._apply(
+            library, run, diff, scanned, media_type
+        )
+        await self._sync_statuses(library.id)
+        await self.db.commit()
+
+        if run.scan_mode == "incremental":
+            stats.skipped = len(diff.unchanged)
+        return stats
+
+    async def _load_scope(self, run: Run, library: Library) -> MediaItem | None:
+        if not run.scope_item_id:
+            return None
+        item = await self.db.get(MediaItem, run.scope_item_id)
+        if item is None or item.library_id != library.id:
+            raise ValidationError("scope_item_id 不属于该媒体库")
+        if item.kind not in (ItemKind.MOVIE.value, ItemKind.TV.value):
+            raise ValidationError("单条目扫描只支持 movie / tv")
+        return item
+
+    async def _load_recorded(
+        self, library_id: str, scope_item: MediaItem | None
+    ) -> list[RecordedFile]:
+        rows = (
+            await self.db.execute(
+                select(MediaFile, MediaItem)
+                .join(MediaItem, MediaFile.item_id == MediaItem.id)
+                .where(MediaItem.library_id == library_id)
+            )
+        ).all()
+        recorded: list[RecordedFile] = []
+        for media_file, item in rows:
+            if scope_item is not None and not self._within(media_file.path, scope_item.source_path):
+                continue
+            recorded.append(
+                RecordedFile(
+                    id=media_file.id,
+                    item_id=item.id,
+                    path=media_file.path,
+                    role=media_file.role,
+                    size=media_file.size,
+                    mtime_ms=media_file.mtime_ms,
+                    hash=media_file.hash,
+                    missing_since=media_file.missing_since,
+                )
+            )
+        return recorded
+
+    @staticmethod
+    def _within(path: str, root: str) -> bool:
+        return path == root or path.startswith(root.rstrip("/") + "/")
+
+    async def _apply(
+        self,
+        library: Library,
+        run: Run,
+        diff: ScanDiff,
+        scanned: list[ScannedFile],
+        media_type: MediaType,
+    ) -> tuple[int, int]:
+        now = utc_now_iso()
+        parse = lambda path: parse_file(path, media_type)  # noqa: E731
+        scanned_by_path = {item.path: item for item in scanned}
+
+        items = (
+            await self.db.scalars(
+                select(MediaItem).where(MediaItem.library_id == library.id)
+            )
+        ).all()
+        item_by_key: dict[tuple[str, str], MediaItem] = {}
+        item_by_id: dict[str, MediaItem] = {}
+        for item in items:
+            item_by_id[item.id] = item
+            key = (item.kind, item.source_path)
+            current = item_by_key.get(key)
+            if current is None or (
+                current.status == ItemStatus.MISSING.value
+                and item.status != ItemStatus.MISSING.value
+            ):
+                item_by_key[key] = item
+
+        media_files = (
+            await self.db.scalars(
+                select(MediaFile)
+                .join(MediaItem, MediaFile.item_id == MediaItem.id)
+                .where(MediaItem.library_id == library.id)
+            )
+        ).all()
+        file_by_path = {media_file.path: media_file for media_file in media_files}
+
+        video_index: dict[str, list[tuple[str, str]]] = defaultdict(list)
+        for media_file in media_files:
+            if media_file.role == "video":
+                video_index[_dirname(media_file.path)].append(
+                    (_stem(media_file.path), media_file.item_id)
+                )
+
+        processed = 0
+
+        for scanned_file in [*diff.new, *diff.changed]:
+            if not scanned_file.is_video:
+                continue
+            parsed = parse(scanned_file.path)
+            if parsed.ignored:
+                continue
+            item = await self._ensure_video_item(
+                library, media_type, parsed, scanned_file.path, item_by_key
+            )
+            self._update_leaf(item, parsed, scanned_file, library.id)
+            self._upsert_file(scanned_file, "video", item.id, now, file_by_path)
+            video_index[_dirname(scanned_file.path)].append(
+                (_stem(scanned_file.path), item.id)
+            )
+            processed += 1
+
+        for pair in diff.merged:
+            record = file_by_path.get(pair.old.path)
+            if record is None:
+                continue
+            if pair.old.role == "video" or pair.new.is_video:
+                parsed = parse(pair.new.path)
+                merged_item = item_by_id.get(record.item_id)
+                if merged_item is not None and not parsed.ignored:
+                    if merged_item.kind == ItemKind.EPISODE.value:
+                        merged_item.source_path = pair.new.path
+                    elif merged_item.kind == ItemKind.MOVIE.value:
+                        merged_item.source_path = _dirname(pair.new.path)
+                    self._update_leaf(merged_item, parsed, pair.new, library.id)
+                self._move_file(record, pair.new, now, file_by_path)
+                video_index[_dirname(pair.new.path)].append(
+                    (_stem(pair.new.path), record.item_id)
+                )
+                if not parsed.ignored:
+                    processed += 1
+            else:
+                self._move_file(record, pair.new, now, file_by_path)
+
+        if run.scan_mode == "full":
+            for recorded in diff.unchanged:
+                if recorded.role != "video":
+                    continue
+                fresh_file = scanned_by_path.get(recorded.path)
+                if fresh_file is None:
+                    continue
+                parsed = parse(recorded.path)
+                unchanged_item = item_by_id.get(recorded.item_id)
+                if unchanged_item is not None and not parsed.ignored:
+                    self._update_leaf(unchanged_item, parsed, fresh_file, library.id)
+                    processed += 1
+
+        for recorded in diff.unchanged:
+            record = file_by_path.get(recorded.path)
+            if record is not None:
+                record.last_seen_at = now
+                record.missing_since = None
+
+        for scanned_file in [*diff.new, *diff.changed]:
+            if scanned_file.is_video:
+                continue
+            item_id = self._companion_item(scanned_file.path, video_index, item_by_key)
+            if item_id is None:
+                continue
+            self._upsert_file(
+                scanned_file, scanned_file.role, item_id, now, file_by_path
+            )
+
+        for recorded in diff.missing:
+            record = file_by_path.get(recorded.path)
+            if record is not None and record.missing_since is None:
+                record.missing_since = now
+
+        return processed, processed
+
+    async def _ensure_item(
+        self,
+        library: Library,
+        kind: ItemKind,
+        source_path: str,
+        parent_id: str | None,
+        item_by_key: dict[tuple[str, str], MediaItem],
+    ) -> MediaItem:
+        key = (kind.value, source_path)
+        item = item_by_key.get(key)
+        if item is not None:
+            if item.status == ItemStatus.MISSING.value:
+                item.status = ItemStatus.PARSED.value
+            if parent_id is not None and item.parent_id != parent_id:
+                item.parent_id = parent_id
+            return item
+
+        item = MediaItem(
+            library_id=library.id,
+            parent_id=parent_id,
+            kind=kind.value,
+            source_path=source_path,
+            status=ItemStatus.PARSED.value,
+        )
+        self.db.add(item)
+        await self.db.flush()
+        item_by_key[key] = item
+        return item
+
+    async def _ensure_video_item(
+        self,
+        library: Library,
+        media_type: MediaType,
+        parsed: ParsedFile,
+        path: str,
+        item_by_key: dict[tuple[str, str], MediaItem],
+    ) -> MediaItem:
+        if media_type == MediaType.MOVIE:
+            item = await self._ensure_item(
+                library, ItemKind.MOVIE, _dirname(path), None, item_by_key
+            )
+            self._apply_title(item, parsed)
+            return item
+
+        show_dir, season_dir = _derive_dirs(parsed, path)
+        top = await self._ensure_item(library, ItemKind.TV, show_dir, None, item_by_key)
+        self._apply_title(top, parsed)
+
+        parent = top
+        if season_dir is not None:
+            parent = await self._ensure_item(
+                library, ItemKind.SEASON, season_dir, top.id, item_by_key
+            )
+            if parsed.season is not None:
+                parent.season = parsed.season
+
+        episode = await self._ensure_item(
+            library, ItemKind.EPISODE, path, parent.id, item_by_key
+        )
+        episode.season = parsed.season
+        episode.episode_start = parsed.episode_start
+        episode.episode_end = parsed.episode_end
+        return episode
+
+    @staticmethod
+    def _apply_title(item: MediaItem, parsed: ParsedFile) -> None:
+        if parsed.title:
+            item.parsed_title = parsed.title
+        if parsed.year is not None:
+            item.year = parsed.year
+
+    def _update_leaf(
+        self,
+        item: MediaItem,
+        parsed: ParsedFile,
+        scanned_file: ScannedFile,
+        library_id: str,
+    ) -> None:
+        if item.kind in (ItemKind.MOVIE.value, ItemKind.TV.value):
+            self._apply_title(item, parsed)
+        if item.kind in (ItemKind.SEASON.value, ItemKind.EPISODE.value):
+            item.season = parsed.season
+            item.episode_start = parsed.episode_start
+            item.episode_end = parsed.episode_end
+        item.fingerprint = compute_fingerprint(
+            library_id,
+            scanned_file.path,
+            scanned_file.size,
+            scanned_file.mtime_ms or 0,
+        )
+        if item.status in {
+            ItemStatus.MISSING.value,
+            ItemStatus.DISCOVERED.value,
+            ItemStatus.FAILED.value,
+            ItemStatus.REJECTED.value,
+        }:
+            item.status = ItemStatus.PARSED.value
+        if (
+            "title missing" in parsed.warnings
+            and item.kind in (ItemKind.MOVIE.value, ItemKind.TV.value)
+            and item.status
+            not in (
+                ItemStatus.MATCHED.value,
+                ItemStatus.PLANNED.value,
+                ItemStatus.APPLIED.value,
+            )
+        ):
+            item.status = ItemStatus.NEEDS_REVIEW.value
+
+    def _upsert_file(
+        self,
+        scanned_file: ScannedFile,
+        role: str,
+        item_id: str,
+        now: str,
+        file_by_path: dict[str, MediaFile],
+    ) -> None:
+        record = file_by_path.get(scanned_file.path)
+        if record is None:
+            record = MediaFile(
+                item_id=item_id,
+                path=scanned_file.path,
+                role=role,
+                size=scanned_file.size,
+                mtime_ms=scanned_file.mtime_ms,
+                hash=scanned_file.hash,
+                last_seen_at=now,
+            )
+            self.db.add(record)
+            file_by_path[scanned_file.path] = record
+            return
+        record.item_id = item_id
+        record.role = role
+        record.size = scanned_file.size
+        record.mtime_ms = scanned_file.mtime_ms
+        record.hash = scanned_file.hash
+        record.last_seen_at = now
+        record.missing_since = None
+
+    def _move_file(
+        self,
+        record: MediaFile,
+        new_file: ScannedFile,
+        now: str,
+        file_by_path: dict[str, MediaFile],
+    ) -> None:
+        file_by_path.pop(record.path, None)
+        record.path = new_file.path
+        record.size = new_file.size
+        record.mtime_ms = new_file.mtime_ms
+        record.hash = new_file.hash
+        record.last_seen_at = now
+        record.missing_since = None
+        file_by_path[new_file.path] = record
+
+    @staticmethod
+    def _companion_item(
+        path: str,
+        video_index: dict[str, list[tuple[str, str]]],
+        item_by_key: dict[tuple[str, str], MediaItem],
+    ) -> str | None:
+        parent = _dirname(path)
+        stem = _stem(path)
+        best: tuple[str, str] | None = None
+        for video_stem, item_id in video_index.get(parent, []):
+            if (
+                stem == video_stem
+                or stem.startswith((video_stem + ".", video_stem + " ", video_stem + "-"))
+            ) and (best is None or len(video_stem) > len(best[0])):
+                best = (video_stem, item_id)
+        if best is not None:
+            return best[1]
+
+        movie_item = item_by_key.get((ItemKind.MOVIE.value, parent))
+        if movie_item is not None:
+            return movie_item.id
+
+        directory = parent
+        while True:
+            for kind in (ItemKind.SEASON.value, ItemKind.TV.value):
+                item = item_by_key.get((kind, directory))
+                if item is not None:
+                    return item.id
+            if directory == "/":
+                return None
+            directory = _dirname(directory)
+
+    async def _sync_statuses(self, library_id: str) -> None:
+        items = (
+            await self.db.scalars(
+                select(MediaItem).where(MediaItem.library_id == library_id)
+            )
+        ).all()
+        files = (
+            await self.db.scalars(
+                select(MediaFile)
+                .join(MediaItem, MediaFile.item_id == MediaItem.id)
+                .where(MediaItem.library_id == library_id)
+            )
+        ).all()
+        live_item_ids = {
+            media_file.item_id for media_file in files if media_file.missing_since is None
+        }
+        children: dict[str, list[MediaItem]] = defaultdict(list)
+        for item in items:
+            if item.parent_id:
+                children[item.parent_id].append(item)
+
+        cache: dict[str, bool] = {}
+
+        def has_live(item: MediaItem) -> bool:
+            if item.id in cache:
+                return cache[item.id]
+            if item.kind in (ItemKind.MOVIE.value, ItemKind.EPISODE.value):
+                result = item.id in live_item_ids
+            else:
+                result = item.id in live_item_ids or any(
+                    has_live(child) for child in children[item.id]
+                )
+            cache[item.id] = result
+            return result
+
+        for item in items:
+            if item.status == ItemStatus.IGNORED.value:
+                continue
+            if has_live(item):
+                if item.status == ItemStatus.MISSING.value:
+                    item.status = ItemStatus.PARSED.value
+            else:
+                item.status = ItemStatus.MISSING.value
+
+
+def scan_stats_payload(stats: ScanStats) -> dict[str, Any]:
+    return stats.as_dict()

@@ -1,0 +1,57 @@
+- path: /欺诈游戏/[喵萌奶茶屋&LoliHouse][简繁日内封字幕]/[Nekomoe kissaten&LoliHouse] LIAR GAME - 01 [WebRip 1080p HEVC-10bit AAC ASSx2].mkv
+  media_type: anime
+  expected:
+    layout: anime_release
+    title: 欺诈游戏
+    season: 1
+    episode_start: 1
+    resolution: 1080p
+    release_group: Nekomoe kissaten&LoliHouse
+    subtitle_tags: [简繁日内封字幕, ASSx2]
+
+- path: /欺诈游戏/[喵萌奶茶屋][欺诈游戏 LIAR GAME][01-26][1080p][简日双语]/[Nekomoe kissaten][LIAR GAME][03][1080p][JPSC].mp4
+  media_type: anime
+  expected:
+    layout: anime_release
+    title: 欺诈游戏
+    season: 1
+    episode_start: 3
+    resolution: 1080p
+    release_group: Nekomoe kissaten
+    subtitle_tags: [简日双语, JPSC]
+
+- path: /Show/[Group] Show SP01 [1080p].mkv
+  media_type: anime
+  expected:
+    layout: anime_release
+    title: Show
+    season: 0
+    episode_start: 1
+    episode_kind: special
+    ignored: false
+
+- path: /Show/[Group] Show NCOP [1080p].mkv
+  media_type: anime
+  expected:
+    layout: anime_release
+    title: Show
+    episode_kind: op
+    ignored: true
+    ignore_reason: opening
+
+- path: /Show/[Group] Show - 01-02 [1080p].mkv
+  media_type: anime
+  expected:
+    layout: anime_release
+    title: Show
+    season: 1
+    episode_start: 1
+    episode_end: 2
+
+- path: /Show/[Group] Show - 01v2 [1080p].mkv
+  media_type: anime
+  expected:
+    layout: anime_release
+    title: Show
+    season: 1
+    episode_start: 1

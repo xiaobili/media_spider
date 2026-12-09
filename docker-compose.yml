@@ -1,0 +1,14 @@
+services:
+  mediaspider:
+    build:
+      context: ./backend
+    image: mediaspider:latest
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+      - /mnt/media:/media
+    environment:
+      MEDIASPIDER_DATA_DIR: /data
+      MEDIASPIDER_SECRET_KEY: ${MEDIASPIDER_SECRET_KEY:-}
+    restart: unless-stopped

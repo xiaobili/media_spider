@@ -1,0 +1,477 @@
+"""Pydantic response/request contracts for the REST API."""
+
+from typing import Any, Generic, Literal, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class ApiErrorDTO(BaseModel):
+    code: str
+    message: str
+    detail: dict[str, Any] | None = None
+    request_id: str
+
+
+class HealthDTO(BaseModel):
+    status: Literal["ok", "degraded"]
+    version: str
+    db: Literal["ok", "error"]
+    migrations: Literal["current", "pending", "failed"]
+    worker: Literal["idle", "running", "stopped"]
+    needs_setup: bool
+
+
+class UserDTO(BaseModel):
+    id: str
+    username: str
+
+
+class AuthSessionDTO(BaseModel):
+    user: UserDTO
+    csrf_token: str
+    expires_at: str
+
+
+class MeDTO(BaseModel):
+    user: UserDTO
+    csrf_token: str
+    expires_at: str
+    needs_setup: bool
+
+
+class LoginRequestDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1)
+    password: str = Field(min_length=1)
+
+
+class SetupRequestDTO(LoginRequestDTO):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Pagination
+# ---------------------------------------------------------------------------
+
+T = TypeVar("T")
+
+
+class PageDTO(BaseModel, Generic[T]):
+    items: list[T]
+    page: int
+    page_size: int
+    total: int
+
+
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+
+EndpointKindLiteral = Literal["openlist", "local"]
+MediaTypeLiteral = Literal["movie", "tv", "anime"]
+ScanModeLiteral = Literal["incremental", "full"]
+ApplyPolicyLiteral = Literal["review_all", "auto"]
+HashModeLiteral = Literal["off", "changed", "all"]
+MetadataTargetLiteral = Literal["source", "mirror", "both"]
+UrlStrategyLiteral = Literal["direct", "resolver"]
+ProviderNameLiteral = Literal["tmdb", "bangumi"]
+
+
+class EndpointCapabilitiesDTO(BaseModel):
+    list: bool
+    stat: bool
+    mkdir: bool
+    rename: bool
+    move: bool
+    upload: bool
+    write_text: bool
+    delete: bool
+    hash: bool
+    playback_url: bool
+    driver: str
+    concurrency_limit: int
+
+
+class EndpointDTO(BaseModel):
+    id: str
+    name: str
+    kind: EndpointKindLiteral
+    base_url: str | None
+    root_path: str
+    credentials_configured: bool
+    enabled: bool
+    capabilities: EndpointCapabilitiesDTO | None
+    capabilities_checked_at: str | None
+    created_at: str
+    updated_at: str
+
+
+class EndpointCreateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    kind: EndpointKindLiteral
+    base_url: str | None = None
+    root_path: str = "/"
+    credentials: dict[str, str] | None = None
+    enabled: bool = True
+
+    @field_validator("root_path")
+    @classmethod
+    def _normalize_root(cls, value: str) -> str:
+        return _normalized_path(value)
+
+    @model_validator(mode="after")
+    def _validate_urls(self) -> "EndpointCreateDTO":
+        if self.kind == "openlist":
+            if not self.base_url:
+                raise ValueError("openlist endpoints require base_url")
+            if not self.base_url.startswith(("http://", "https://")):
+                raise ValueError("base_url must be http(s)")
+        if self.kind == "local" and not self.base_url:
+            raise ValueError("local endpoints require base_url (mount point)")
+        return self
+
+
+class EndpointUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1)
+    base_url: str | None = None
+    root_path: str | None = None
+    credentials: dict[str, str] | None = None
+    enabled: bool | None = None
+
+    @field_validator("root_path")
+    @classmethod
+    def _normalize_root(cls, value: str | None) -> str | None:
+        return _normalized_path(value) if value is not None else None
+
+
+class EndpointTestDTO(BaseModel):
+    ok: bool
+    latency_ms: int | None
+    capabilities: EndpointCapabilitiesDTO | None
+    message: str | None
+
+
+# ---------------------------------------------------------------------------
+# Libraries
+# ---------------------------------------------------------------------------
+
+DEFAULT_VIDEO_EXTS = [
+    ".mkv",
+    ".mp4",
+    ".avi",
+    ".ts",
+    ".m2ts",
+    ".mov",
+    ".wmv",
+    ".webm",
+    ".flv",
+    ".iso",
+]
+DEFAULT_COMPANION_EXTS = [".srt", ".ass", ".ssa", ".nfo", ".jpg", ".jpeg", ".png"]
+
+
+class ScanOptionsDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_scan_mode: ScanModeLiteral = "incremental"
+    min_size_mb: int = Field(default=50, ge=0)
+    max_depth: int = Field(default=12, ge=1)
+    ignore_patterns: list[str] = Field(
+        default_factory=lambda: ["Sample", "Trailers", "Featurettes", "@eaDir"]
+    )
+    follow_symlinks: bool = False
+    hash_mode: HashModeLiteral = "off"
+    video_exts: list[str] = Field(default_factory=lambda: list(DEFAULT_VIDEO_EXTS))
+    companion_exts: list[str] = Field(default_factory=lambda: list(DEFAULT_COMPANION_EXTS))
+
+
+class EndpointRootDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint_id: str
+    root_path: str
+
+    @field_validator("root_path")
+    @classmethod
+    def _normalize_root(cls, value: str) -> str:
+        return _normalized_path(value)
+
+
+class StrmOptionsDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    metadata_target: MetadataTargetLiteral = "both"
+    mirror: EndpointRootDTO | None = None
+    strm_targets: list[EndpointRootDTO] = Field(default_factory=list)
+    url_strategy: UrlStrategyLiteral = "resolver"
+    content_template: str = "{{ playback_url }}\n"
+
+
+class LibraryStatsDTO(BaseModel):
+    item_count: int
+    review_count: int
+    missing_count: int
+    last_run_at: str | None
+    last_run_status: str | None
+
+
+class LibraryDTO(BaseModel):
+    id: str
+    name: str
+    endpoint_id: str
+    root_path: str
+    media_type: MediaTypeLiteral
+    naming_template_id: str | None
+    provider_priority: list[str]
+    apply_policy: ApplyPolicyLiteral
+    auto_threshold: int
+    review_threshold: int
+    write_concurrency: int
+    scan_options: ScanOptionsDTO
+    strm_options: StrmOptionsDTO
+    enabled: bool
+    stats: LibraryStatsDTO
+    created_at: str
+    updated_at: str
+
+
+class LibraryCreateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    endpoint_id: str
+    root_path: str
+    media_type: MediaTypeLiteral
+    naming_template_id: str | None = None
+    provider_priority: list[ProviderNameLiteral] = Field(default_factory=list)
+    apply_policy: ApplyPolicyLiteral = "review_all"
+    auto_threshold: int = Field(default=90, ge=0, le=100)
+    review_threshold: int = Field(default=60, ge=0, le=100)
+    write_concurrency: int = Field(default=4, ge=1, le=16)
+    scan_options: ScanOptionsDTO = Field(default_factory=ScanOptionsDTO)
+    strm_options: StrmOptionsDTO = Field(default_factory=StrmOptionsDTO)
+    enabled: bool = True
+
+    @field_validator("root_path")
+    @classmethod
+    def _normalize_root(cls, value: str) -> str:
+        return _normalized_path(value)
+
+    @model_validator(mode="after")
+    def _validate_thresholds(self) -> "LibraryCreateDTO":
+        if self.auto_threshold < self.review_threshold:
+            raise ValueError("auto_threshold must be >= review_threshold")
+        return self
+
+
+class LibraryUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1)
+    root_path: str | None = None
+    naming_template_id: str | None = None
+    provider_priority: list[ProviderNameLiteral] | None = None
+    apply_policy: ApplyPolicyLiteral | None = None
+    auto_threshold: int | None = Field(default=None, ge=0, le=100)
+    review_threshold: int | None = Field(default=None, ge=0, le=100)
+    write_concurrency: int | None = Field(default=None, ge=1, le=16)
+    scan_options: ScanOptionsDTO | None = None
+    strm_options: StrmOptionsDTO | None = None
+    enabled: bool | None = None
+
+    @field_validator("root_path")
+    @classmethod
+    def _normalize_root(cls, value: str | None) -> str | None:
+        return _normalized_path(value) if value is not None else None
+
+
+class LibraryTestDTO(BaseModel):
+    ok: bool
+    latency_ms: int | None
+    message: str | None
+
+
+def _normalized_path(value: str) -> str:
+    from app.core.paths import InvalidPathError, normalize_logical_path
+
+    try:
+        return normalize_logical_path(value)
+    except InvalidPathError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Runs
+# ---------------------------------------------------------------------------
+
+RunStatusLiteral = Literal[
+    "queued", "running", "completed", "failed", "cancelled", "interrupted"
+]
+RunStageLiteral = Literal["scan", "parse", "scrape", "done"]
+RunKindLiteral = Literal["identify"]
+
+
+class RunStatsDTO(BaseModel):
+    scanned: int
+    processed: int
+    skipped: int
+    missing: int
+    merged: int
+    parsed: int
+    matched: int
+    needs_review: int
+    rejected: int
+
+
+class RunDTO(BaseModel):
+    id: str
+    library_id: str
+    kind: RunKindLiteral
+    scan_mode: ScanModeLiteral
+    scope_item_id: str | None
+    status: RunStatusLiteral
+    stage: RunStageLiteral | None
+    stats: RunStatsDTO
+    error: str | None
+    created_at: str
+    started_at: str | None
+    finished_at: str | None
+
+
+class RunAcceptedDTO(BaseModel):
+    id: str
+    status: RunStatusLiteral
+    scan_mode: ScanModeLiteral
+    scope_item_id: str | None
+    events_url: str
+
+
+class RunCancelAckDTO(BaseModel):
+    id: str
+    status: RunStatusLiteral
+
+
+# ---------------------------------------------------------------------------
+# Items
+# ---------------------------------------------------------------------------
+
+ItemKindLiteral = Literal["movie", "tv", "season", "episode"]
+ItemStatusLiteral = Literal[
+    "discovered",
+    "parsed",
+    "matched",
+    "planned",
+    "applied",
+    "needs_review",
+    "rejected",
+    "ignored",
+    "failed",
+    "missing",
+]
+FileRoleLiteral = Literal["video", "subtitle", "nfo", "poster", "fanart", "strm", "other"]
+ChangeOpRoleLiteral = Literal[
+    "video",
+    "subtitle",
+    "nfo",
+    "poster",
+    "fanart",
+    "strm",
+    "other",
+    "movie_nfo",
+    "episode_nfo",
+    "tvshow_nfo",
+]
+
+
+class ItemMetadataDTO(BaseModel):
+    title: str
+    original_title: str | None
+    aliases: list[str]
+    year: int | None
+    overview: str | None
+    poster_url: str | None
+    backdrop_url: str | None
+    genres: list[str]
+    runtime_minutes: int | None
+    rating: float | None
+    provider: ProviderNameLiteral
+    provider_id: str
+    external_ids: dict[str, str]
+
+
+class CandidateDTO(BaseModel):
+    id: str
+    provider: ProviderNameLiteral
+    provider_id: str
+    score: int
+    selected: bool
+    title: str
+    year: int | None
+    overview: str | None
+    poster_url: str | None
+    reason: str | None
+
+
+class ItemFileDTO(BaseModel):
+    id: str
+    path: str
+    role: FileRoleLiteral
+    size: int | None
+    mtime_ms: int | None
+    hash: str | None
+    last_seen_at: str
+    missing_since: str | None
+
+
+class ItemSummaryDTO(BaseModel):
+    id: str
+    library_id: str
+    parent_id: str | None
+    kind: ItemKindLiteral
+    source_path: str
+    display_path: str
+    title: str | None
+    year: int | None
+    season: int | None
+    episode_start: int | None
+    episode_end: int | None
+    status: ItemStatusLiteral
+    confidence: int | None
+    provider: ProviderNameLiteral | None
+    provider_id: str | None
+    updated_at: str
+
+
+class ItemDetailDTO(ItemSummaryDTO):
+    metadata: ItemMetadataDTO | None
+    children: list[ItemSummaryDTO]
+    files: list[ItemFileDTO]
+    candidates: list[CandidateDTO]
+    created_at: str
+
+
+class RunCreateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    library_id: str
+    scan_mode: ScanModeLiteral = "incremental"
+    scope_item_id: str | None = None
+
+
+class LibraryRunCreateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scan_mode: ScanModeLiteral = "incremental"
+    scope_item_id: str | None = None
+
+
+class ItemMatchDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ProviderNameLiteral
+    provider_id: str = Field(min_length=1)

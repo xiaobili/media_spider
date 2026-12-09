@@ -5,3 +5,9 @@ openlist-token.toml
 __pycache__/
 *.py[cod]
 .pytest_cache/
+data/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/

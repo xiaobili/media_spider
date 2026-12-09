@@ -1,0 +1,59 @@
+- path: /两京十五日/01丨4K.mp4
+  media_type: tv
+  expected:
+    layout: tv_flat
+    title: 两京十五日
+    season: 1
+    episode_start: 1
+    episode_end: 1
+    resolution: 2160p
+
+- path: /尚公主/02.mp4
+  media_type: tv
+  expected:
+    layout: tv_flat
+    title: 尚公主
+    season: 1
+    episode_start: 2
+
+- path: /走马上任/03~1080p.mkv
+  media_type: tv
+  expected:
+    layout: tv_flat
+    title: 走马上任
+    season: 1
+    episode_start: 3
+    resolution: 1080p
+
+- path: /夜班经理/Season 01/02.mp4
+  media_type: tv
+  expected:
+    layout: tv_season
+    title: 夜班经理
+    season: 1
+    episode_start: 2
+
+- path: /夜班经理/S2/03.mp4
+  media_type: tv
+  expected:
+    layout: tv_season
+    title: 夜班经理
+    season: 2
+    episode_start: 3
+
+- path: /Show/Season 02/S02E03.mkv
+  media_type: tv
+  expected:
+    layout: tv_season
+    title: Show
+    season: 2
+    episode_start: 3
+
+- path: /Show/S01/01-02.mkv
+  media_type: tv
+  expected:
+    layout: tv_season
+    title: Show
+    season: 1
+    episode_start: 1
+    episode_end: 2
