@@ -493,7 +493,7 @@ Expected: 无输出（退出码 1）。
 
 ```javascript
   if (state.wizardStep === 2) {
-    const c = Number(w.writeConcurrency);
+    const c = Number(state.wizard.writeConcurrency);
     if (!Number.isInteger(c) || c < 1 || c > 16) {
       if (err) { err.hidden = false; err.textContent = '写并发数必须是 1–16 的整数。'; }
       return;
@@ -592,3 +592,17 @@ Expected: 只有 `docs/backend-design.md`、`docs/design.md`、`frontend-prototy
 **4. Review Focus:** 五个风险点分别落到 Task 2（顺序/CAS/落点）、Task 1（封顶说明）、Task 2/3（撤销语义）、Task 4（非法输入）。
 
 **5. Proportion:** 计划只描述决策与验证，不重写两份设计文档全文；代码块均为必要的精确替换或断言。
+
+---
+
+## Post-Execution Amendments (2026-12-09)
+
+执行后按实际结果修正了以下偏差；以 git 提交为准：
+
+1. Task 4 Step 6 的校验应使用 `state.wizard.writeConcurrency`（`w` 在 `wizardNext` 中不存在）；计划正文已修正。
+2. Task 2 Step 8 的 11.2 新文案改为「OpenList 默认的串行端点锁」，避免与验证串 `OpenList 默认串行` 自匹配。
+3. Task 2 Step 11 的 BADR-013 改为「取代全局串行应用」，避免与验证串 `串行写` 自匹配。
+4. Task 3 Step 4 改为「同一条目内按相反顺序执行反向操作」，避免与验证串 `逆序执行反向操作` 自匹配；风险行补 `write_concurrency`。
+5. Task 5 Step 1/2 的 `rg ... docs` 应限定为 `docs/backend-design.md docs/design.md`，避免扫描计划文件自身。
+6. 最终审查后补充：端点级写信号量（`endpoint_write_semaphores`）、`EndpointCapabilities.concurrency_limit`（OpenList / Local 默认 4）、并发 `mkdir` 在计划阶段按目标路径去重、已存在响应（`code=403` / EEXIST）与同内容写入失败均视为幂等成功。
+7. 浏览器冒烟已扩展到 `0`、`17`、空值、`abc`、`1.5`；均被「写并发数必须是 1–16 的整数。」拦截，`1` 与 `16` 可进入下一步。

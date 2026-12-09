@@ -1001,7 +1001,7 @@ CREATE INDEX idx_backups_op ON backups(op_id);
 
 `hash_mode`：`off` / `changed` / `all`。默认 `off`，避免对大视频做全量哈希；外部重命名合并优先使用 `size + mtime`。
 
-`write_concurrency`：应用 / 撤销时媒体库内条目之间的写并发数，默认 `4`，范围 `1–16`；实际并发 = `min(write_concurrency, 端点并发上限)`，同一条目内操作仍保持顺序。
+`write_concurrency`：应用 / 撤销时媒体库内条目之间的写并发数，默认 `4`，范围 `1–16`；单库实际并发 = `min(write_concurrency, endpoint.concurrency_limit)`，同一端点的多个媒体库共享端点级信号量，端点总并发不超过端点上限；同一条目内操作仍保持顺序。
 
 ### 7.5 运行
 
@@ -1537,6 +1537,8 @@ Bangumi：
 | `upload` | 海报 / 图片需要上传 |
 | `write_text` | NFO / STRM 需要写入 |
 
+同一目标路径只生成一个 `mkdir` 操作：计划阶段按 `target_path` 去重，避免同季多集并发创建同一目录。
+
 每个操作包含：
 
 - `kind`、`role`、`source_path`、`target_path`；
@@ -1603,13 +1605,13 @@ Bangumi：
 #### 8.6.2 事务与幂等
 
 - 每个操作独立短事务：`pending` → `running`（CAS）→ 执行 I/O → `applied` + `inverse_json` + `applied_at`；并发执行时 CAS 防止重复执行。
-- 并发上限：实际并发 = `min(library.write_concurrency, 端点并发上限)`；媒体库设置超过端点上限时按端点上限截断并记录警告。
+- 并发上限：单库并发 = `min(library.write_concurrency, endpoint.concurrency_limit)`；同一端点的所有媒体库共享 `endpoint_write_semaphores`，端点总在途写操作 ≤ `endpoint.concurrency_limit`。媒体库设置超过端点上限时按端点上限截断并记录警告。
 - 操作失败 → `failed` + error；不阻塞同变更单其他条目；变更单最终 `partially_applied`。
 - 幂等判断：
   - `rename` / `move`：目标存在且源不存在 → 视为已完成。
-  - `write_text`：目标内容 hash 一致 → 视为已完成。
-  - `upload`：目标 hash / 大小一致 → 视为已完成。
-  - `mkdir`：目录存在 → 视为已完成。
+  - `write_text`：目标内容 hash 一致 → 视为已完成；若写入因目标已存在失败但 hash 一致，同样视为已完成。
+  - `upload`：目标 hash / 大小一致 → 视为已完成；若上传因目标已存在失败但 hash / 大小一致，同样视为已完成。
+  - `mkdir`：目录存在 → 视为已完成；并发下返回已存在（HTTP 200 + `code=403`（file exists）或 EEXIST）同样视为已完成，不记 `failed`。
 - 进程重启：`running` 操作重新预检；按幂等规则继续，不盲目重试。
 
 #### 8.6.3 覆盖写与 OpenList
@@ -1725,7 +1727,10 @@ class EndpointCapabilities:
     hash: bool
     playback_url: bool
     driver: str
+    concurrency_limit: int = 4
 ```
+
+`concurrency_limit` 是端点写并发的硬上限（默认 4），由适配器按 kind 提供，作为端点级写信号量容量。
 
 ### 9.2 本地文件系统
 
@@ -1735,6 +1740,7 @@ class EndpointCapabilities:
 - 覆盖前备份到 `/data/backups/files/`。
 - 检查磁盘空间与权限。
 - hash：流式 SHA-256；可配置。
+- 写并发上限：`concurrency_limit = 4`（适配器常量，与 OpenList 一致）；实际并发受媒体库 `write_concurrency` 与端点级信号量共同限制。
 - 大目录遍历：`scandir` 迭代；不一次性 `listdir`。
 
 ### 9.3 OpenList
@@ -1745,8 +1751,8 @@ class EndpointCapabilities:
   - token 失效自动重登一次。
 - 操作：列目录、get、mkdir、rename、move、copy、remove、流式上传、表单上传、播放地址解析。
 - 请求：
-  - 每个端点独立并发上限（默认 4）。
-  - 该上限同时作为媒体库 `write_concurrency` 的实际封顶值；`write_concurrency` 超过时按此值截断。
+  - 每个端点独立并发上限（默认 4），作为 `EndpointCapabilities.concurrency_limit` 由适配器提供。
+  - 该上限同时作为媒体库 `write_concurrency` 的封顶值与端点级写信号量容量；`write_concurrency` 超过时按此值截断。
   - 429 / 5xx 指数退避，最多 3 次；4xx 不重试。
   - 检查业务 `code`，不能只看 HTTP 200。
 - 上传：
@@ -1837,6 +1843,7 @@ class ScrapeProvider(Protocol):
   - 同一媒体库的识别运行与应用互斥；
   - 全局运行数 ≤ 1（MVP）。
 - `library_write_semaphores: dict[library_id, asyncio.Semaphore]`：应用 / 撤销时在条目之间限制并发，容量 = `min(library.write_concurrency, endpoint.concurrency_limit)`，默认 4。
+- `endpoint_write_semaphores: dict[endpoint_id, asyncio.Semaphore]`：同一端点的所有写入共享，容量 = `endpoint.concurrency_limit`（默认 4）；每个写操作先获取库信号量，再获取端点信号量，保证端点总在途写操作 ≤ 上限。
 - 端点读请求仍受各自并发上限约束；写操作不再使用 OpenList 默认的串行端点锁。
 - Provider 信号量独立于端点锁与写并发。
 
@@ -2360,7 +2367,7 @@ services:
 
 ### A.6 `write_concurrency`（媒体库）
 
-整数，默认 `4`，范围 `1–16`。应用 / 撤销时条目之间的实际并发 = `min(write_concurrency, 端点并发上限)`；同一条目内的操作顺序不变。
+整数，默认 `4`，范围 `1–16`。单库的实际并发 = `min(write_concurrency, endpoint.concurrency_limit)`；同一端点的所有媒体库再共享端点级写信号量，端点总在途写操作 ≤ `endpoint.concurrency_limit`；同一条目内的操作顺序不变。
 
 ---
 
