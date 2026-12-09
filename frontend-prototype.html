@@ -1,0 +1,2157 @@
+<meta charset="utf-8">
+<title>MediaSpider 媒体库原型</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* ── Design tokens ─────────────────────────────────────────────
+   Dark-first media wall. Jellyfin-like blue accent, low-saturation
+   surfaces, poster art carries the color. Single committed theme. */
+:root{
+  --bg:#0a0c10;
+  --surface:#11151b;
+  --surface-2:#171c24;
+  --surface-3:#1f2631;
+  --text:#f2f5f9;
+  --text-2:#a9b3c1;
+  --text-3:#7d8795;
+  --line:rgba(255,255,255,.08);
+  --line-2:rgba(255,255,255,.16);
+  --accent:#00a4dc;
+  --accent-hover:#33b8e6;
+  --accent-ink:#00131b;
+  --amber:#f5a524;
+  --green:#2dbe7f;
+  --red:#f05a5a;
+  --blue:#5b9dff;
+  --brown:#c08a5a;
+  --radius:12px;
+  --radius-sm:8px;
+  --radius-lg:18px;
+  --shadow:0 18px 50px rgba(0,0,0,.55);
+  --font:Inter,"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:84px}
+body{
+  margin:0;min-height:100%;
+  background:
+    radial-gradient(1200px 600px at 12% -10%,rgba(0,164,220,.10),transparent 60%),
+    radial-gradient(900px 500px at 90% 0%,rgba(91,157,255,.06),transparent 55%),
+    var(--bg);
+  color:var(--text);font-family:var(--font);font-size:14px;line-height:1.55;
+  -webkit-font-smoothing:antialiased;overflow-x:hidden;
+}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:rgba(10,12,16,.86)}
+img{max-width:100%}
+h1,h2,h3,p,dl,dd{margin:0}
+h1,h2,h3{text-wrap:balance;letter-spacing:-.02em}
+button{font:inherit;color:inherit}
+a{color:inherit}
+::selection{background:rgba(0,164,220,.35)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#2a323d;border-radius:999px;border:2px solid var(--bg)}
+::-webkit-scrollbar-track{background:transparent}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.skip-link{position:fixed;left:16px;top:-60px;z-index:100;background:var(--accent);color:var(--accent-ink);padding:10px 14px;border-radius:8px;font-weight:600;text-decoration:none;border:0;cursor:pointer;transition:top .15s}
+.skip-link:focus{top:16px}
+.hidden{display:none!important}
+.mono{font-family:var(--mono)}
+.muted{color:var(--text-2)}
+.tiny{font-size:12px;color:var(--text-3)}
+.grow{flex:1;min-width:0}
+.nowrap{white-space:nowrap}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+/* ── Top bar ─────────────────────────────────────────────────── */
+.topbar{position:sticky;top:env(safe-area-inset-top,0px);z-index:30;background:rgba(10,12,16,.84);backdrop-filter:blur(18px);border-bottom:1px solid var(--line)}
+.topbar-inner{max-width:1600px;margin:0 auto;height:64px;display:flex;align-items:center;gap:14px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.brand{display:flex;align-items:center;gap:10px;background:none;border:0;padding:6px 4px;cursor:pointer;border-radius:8px;flex:none}
+.brand-mark{width:24px;height:24px;border-radius:7px;background:linear-gradient(135deg,var(--accent),#7bd0ee 60%,#5b9dff);box-shadow:0 0 22px rgba(0,164,220,.35);position:relative;transform:rotate(-8deg)}
+.brand-mark::after{content:"";position:absolute;inset:6px;border-radius:3px;background:var(--bg);transform:rotate(18deg)}
+.brand-name{font-size:16px;font-weight:700;letter-spacing:-.03em}
+.proto-pill{font-size:10px;font-weight:600;letter-spacing:.06em;color:var(--accent);background:rgba(0,164,220,.12);border:1px solid rgba(0,164,220,.3);padding:2px 7px;border-radius:999px;white-space:nowrap}
+.nav{display:flex;align-items:center;gap:2px}
+.nav-btn{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--text-2);padding:8px 12px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap}
+.nav-btn:hover{background:var(--surface-2);color:var(--text)}
+.nav-btn.active{color:var(--text);background:rgba(255,255,255,.06)}
+.topbar-spacer{flex:1}
+.search-trigger{display:flex;align-items:center;gap:8px;min-width:230px;max-width:340px;height:36px;padding:0 10px;border:1px solid var(--line);background:var(--surface);border-radius:10px;color:var(--text-3);cursor:pointer;font-size:12.5px}
+.search-trigger:hover{border-color:var(--line-2);color:var(--text-2)}
+.search-trigger kbd{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--text-3);background:var(--surface-2);border:1px solid var(--line);padding:1px 5px;border-radius:4px}
+.icon-btn{width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;background:transparent;border-radius:9px;color:var(--text-2);cursor:pointer;position:relative;flex:none}
+.icon-btn:hover{background:var(--surface-2);color:var(--text);border-color:var(--line)}
+.icon-btn.busy{color:var(--accent)}
+.pulse-dot{position:absolute;top:7px;right:8px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px rgba(0,164,220,.18);animation:pulse 1.2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+.avatar{width:34px;height:34px;border-radius:50%;border:1px solid var(--line-2);background:linear-gradient(140deg,#1f3a4a,#23324a);color:var(--text);font-weight:700;font-size:13px;cursor:pointer;flex:none}
+.menu-wrap{position:relative}
+.menu{position:absolute;right:0;top:calc(100% + 8px);min-width:190px;background:var(--surface);border:1px solid var(--line-2);border-radius:12px;box-shadow:var(--shadow);padding:6px;z-index:45;animation:pop .14s ease-out}
+.menu.left{left:0;right:auto}
+.menu-item{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:none;border:0;color:var(--text-2);padding:9px 10px;border-radius:8px;font-size:13px;cursor:pointer}
+.menu-item:hover{background:var(--surface-2);color:var(--text)}
+.menu-item.danger{color:var(--red)}
+.menu-sep{height:1px;background:var(--line);margin:5px 4px}
+.menu-label{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);padding:7px 10px 4px}
+@keyframes pop{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+
+/* ── Buttons, chips, badges ──────────────────────────────────── */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:36px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);color:var(--text);font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,transform .12s}
+.btn:hover{background:var(--surface-3);border-color:var(--line-2)}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn-outline{background:transparent;border-color:var(--line-2)}
+.btn-ghost{background:transparent;border-color:transparent;color:var(--text-2)}
+.btn-ghost:hover{background:var(--surface-2);color:var(--text)}
+.btn-danger{background:var(--red);border-color:var(--red);color:#1b0505}
+.btn-danger-outline{background:transparent;border-color:rgba(240,90,90,.45);color:#ff9b9b}
+.btn-danger-outline:hover{background:rgba(240,90,90,.12);border-color:var(--red)}
+.btn-sm{height:30px;padding:0 10px;font-size:12px}
+.split-btn{display:inline-flex;align-items:center}
+.split-btn .btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}
+.split-btn .caret{border-top-left-radius:0;border-bottom-left-radius:0;border-left:1px solid rgba(0,0,0,.18);padding:0 8px}
+.link-btn{background:none;border:0;color:var(--text-2);font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:3px;padding:4px}
+.link-btn:hover{color:var(--accent)}
+.chip{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:600;color:var(--text-2);background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px 9px;white-space:nowrap}
+.chip.active{background:rgba(0,164,220,.14);border-color:rgba(0,164,220,.35);color:#8fe0ff}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;line-height:1;border-radius:999px;padding:5px 8px;border:1px solid transparent;white-space:nowrap}
+.tone-amber{color:#ffd27a;background:rgba(245,165,36,.14);border-color:rgba(245,165,36,.32)}
+.tone-green{color:#8be7bb;background:rgba(45,190,127,.13);border-color:rgba(45,190,127,.3)}
+.tone-red{color:#ff9b9b;background:rgba(240,90,90,.13);border-color:rgba(240,90,90,.3)}
+.tone-blue{color:#a9c8ff;background:rgba(91,157,255,.13);border-color:rgba(91,157,255,.3)}
+.tone-brown{color:#e0b58a;background:rgba(192,138,90,.13);border-color:rgba(192,138,90,.3)}
+.tone-neutral{color:var(--text-2);background:rgba(255,255,255,.05);border-color:var(--line)}
+.tone-accent{color:#8fe0ff;background:rgba(0,164,220,.13);border-color:rgba(0,164,220,.3)}
+.dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+
+/* ── Page shell ──────────────────────────────────────────────── */
+.page{max-width:1600px;margin:0 auto;padding:28px max(16px,env(safe-area-inset-left,0px)) 64px max(16px,env(safe-area-inset-right,0px));animation:fade .18s ease-out}
+.auth-page{min-height:calc(100vh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));display:flex;align-items:center;justify-content:center;padding:24px max(16px,env(safe-area-inset-left,0px)) 24px max(16px,env(safe-area-inset-right,0px))}
+.auth-card{width:min(420px,100%);background:var(--surface);border:1px solid var(--line-2);border-radius:20px;padding:28px;box-shadow:var(--shadow);animation:fade .18s ease-out}
+.auth-brand{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:20px}
+.auth-brand .brand-mark{width:28px;height:28px}
+.auth-brand .brand-name{font-size:18px}
+.auth-card h1{font-size:25px;text-align:center;margin-bottom:5px}
+.auth-card .auth-sub{text-align:center;color:var(--text-3);font-size:12px;margin-bottom:18px}
+.auth-form{display:flex;flex-direction:column;gap:12px}
+.auth-card .btn{width:100%;height:40px;margin-top:4px}
+.auth-foot{text-align:center;margin-top:16px;font-size:11px;color:var(--text-3)}
+@keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.section{margin-bottom:34px}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:16px}
+.eyebrow{font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);margin-bottom:3px}
+.h1{font-size:30px;line-height:1.15;font-weight:700}
+.h2{font-size:19px;line-height:1.25;font-weight:650}
+.h3{font-size:15px;font-weight:650}
+.back-link{display:inline-flex;align-items:center;gap:6px;background:none;border:0;color:var(--text-2);font-size:12.5px;font-weight:600;cursor:pointer;padding:4px 0;margin-bottom:10px}
+.back-link:hover{color:var(--accent)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.panel + .panel{margin-top:14px}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+
+/* ── Home: library cards ─────────────────────────────────────── */
+.library-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+.library-card{position:relative;border-radius:16px;overflow:hidden;background:var(--surface);border:1px solid var(--line);min-width:0;transition:transform .16s,border-color .16s,box-shadow .16s}
+.library-card:hover{transform:translateY(-3px);border-color:var(--line-2);box-shadow:0 16px 40px rgba(0,0,0,.45)}
+.library-hit{display:block;width:100%;padding:0;border:0;background:none;text-align:left;cursor:pointer;color:inherit}
+.collage{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;aspect-ratio:16/8.4;background:var(--surface-2)}
+.collage-cell{position:relative;display:flex;align-items:flex-end;padding:8px;background:linear-gradient(145deg,var(--p1),var(--p2));overflow:hidden;min-width:0}
+.collage-cell::before{content:"";position:absolute;inset:0;background:radial-gradient(100% 80% at 20% 10%,rgba(255,255,255,.16),transparent 60%)}
+.collage-cell span{position:relative;font-size:20px;font-weight:700;color:rgba(255,255,255,.55);letter-spacing:-.04em}
+.collage-empty{display:flex;align-items:center;justify-content:center;background:radial-gradient(100% 100% at 30% 20%,rgba(0,164,220,.18),transparent 60%),var(--surface-2);color:var(--text-3)}
+.library-shade{position:absolute;inset:0;background:linear-gradient(180deg,transparent 25%,rgba(8,10,14,.92) 82%)}
+.library-content{position:absolute;left:14px;right:14px;bottom:12px;display:flex;flex-direction:column;gap:2px;pointer-events:none}
+.library-name{font-size:17px;font-weight:700;letter-spacing:-.02em;text-shadow:0 2px 12px rgba(0,0,0,.6)}
+.library-meta{font-size:11.5px;color:var(--text-2)}
+.library-badge{position:absolute;top:10px;left:10px;z-index:2;border:0;cursor:pointer}
+.library-badge.static{cursor:default}
+
+/* ── Content rows and poster cards ───────────────────────────── */
+.row-section{margin-bottom:30px}
+.row-head{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:10px}
+.row-sub{font-size:11.5px;color:var(--text-3);margin-top:2px}
+.row-wrap{position:relative}
+.row-scroller{display:flex;gap:14px;overflow-x:auto;scroll-snap-type:x mandatory;padding:2px 2px 10px;scrollbar-width:none}
+.row-scroller::-webkit-scrollbar{display:none}
+.row-scroller > *{scroll-snap-align:start;flex:0 0 auto}
+.row-arrow{position:absolute;top:32%;z-index:4;width:34px;height:52px;border:1px solid var(--line-2);background:rgba(17,21,27,.9);backdrop-filter:blur(10px);color:var(--text);border-radius:9px;cursor:pointer;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .15s}
+.row-wrap:hover .row-arrow,.row-arrow:focus-visible{opacity:1}
+.row-arrow.left{left:-8px}.row-arrow.right{right:-8px}
+.row-arrow.left svg{transform:rotate(180deg)}
+.row-empty{flex:0 0 auto;width:min(430px,84vw);border:1px dashed var(--line-2);border-radius:14px;padding:22px;color:var(--text-3);font-size:12.5px;background:rgba(255,255,255,.015)}
+.poster-card{position:relative;width:168px;min-width:0}
+.poster-card.menu-open{z-index:10}
+.poster-main{display:block;width:100%;padding:0;border:0;background:none;text-align:left;cursor:pointer;color:inherit}
+.poster-art{position:relative;aspect-ratio:2/3;border-radius:11px;overflow:hidden;background:linear-gradient(150deg,var(--p1),var(--p2));isolation:isolate;box-shadow:0 8px 22px rgba(0,0,0,.28);transition:transform .16s,box-shadow .16s}
+.poster-art::before{content:"";position:absolute;inset:0;background:radial-gradient(120% 90% at 18% 8%,rgba(255,255,255,.18),transparent 58%),linear-gradient(180deg,transparent 38%,rgba(0,0,0,.58))}
+.poster-art::after{content:"";position:absolute;inset:0;opacity:.35;background:repeating-linear-gradient(0deg,rgba(255,255,255,.05) 0 1px,transparent 1px 4px);mix-blend-mode:overlay}
+.poster-initial{position:absolute;right:-.06em;bottom:-.16em;font-size:110px;line-height:.8;font-weight:700;letter-spacing:-.08em;color:rgba(255,255,255,.12);z-index:1}
+.poster-kind{position:absolute;left:10px;bottom:10px;z-index:2;font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.72);text-shadow:0 1px 8px rgba(0,0,0,.5)}
+.poster-card:hover .poster-art,.poster-main:focus-visible .poster-art{transform:translateY(-3px);box-shadow:0 16px 34px rgba(0,0,0,.5)}
+.poster-meta{padding:7px 2px 0}
+.poster-title{font-size:12.5px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.poster-sub{font-size:10.5px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.poster-badge{position:absolute;top:8px;left:8px;z-index:3;font-size:10px;padding:4px 7px}
+.menu-btn{position:absolute;top:7px;right:7px;z-index:3;width:30px;height:30px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:rgba(8,10,14,.65);backdrop-filter:blur(8px);color:var(--text);display:flex;align-items:center;justify-content:center;cursor:pointer;opacity:0;transition:opacity .12s}
+.poster-card:hover .menu-btn,.menu-btn:focus-visible,.poster-card.menu-open .menu-btn{opacity:1}
+@media (hover:none){.menu-btn{opacity:1}}
+.card-menu{position:absolute;right:6px;top:42px;z-index:6;min-width:150px;background:var(--surface);border:1px solid var(--line-2);border-radius:11px;box-shadow:var(--shadow);padding:5px;animation:pop .12s ease-out}
+.select-check{position:absolute;top:8px;left:8px;z-index:4;width:24px;height:24px;accent-color:var(--accent);cursor:pointer}
+
+/* ── Library header, tabs, toolbar ───────────────────────────── */
+.library-header{margin-bottom:12px}
+.library-title-row{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.library-title-row h1{font-size:28px;line-height:1.15;margin-bottom:4px}
+.meta-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--text-3)}
+.header-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.stats{margin-top:7px}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin-bottom:16px;overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{display:inline-flex;align-items:center;gap:6px;background:none;border:0;border-bottom:2px solid transparent;color:var(--text-3);font-size:13px;font-weight:600;padding:11px 13px;cursor:pointer;white-space:nowrap}
+.tab:hover{color:var(--text-2)}
+.tab.active{color:var(--text);border-bottom-color:var(--accent)}
+.tab-count{font-size:10.5px;background:var(--surface-3);border-radius:999px;padding:1px 6px;color:var(--text-2)}
+.toolbar{margin-bottom:16px}
+.toolbar-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.search-box{display:flex;align-items:center;gap:8px;height:36px;padding:0 11px;border:1px solid var(--line);background:var(--surface);border-radius:9px;min-width:210px;flex:1;max-width:340px}
+.search-box:focus-within{border-color:rgba(0,164,220,.55);box-shadow:0 0 0 3px rgba(0,164,220,.12)}
+.search-box svg{color:var(--text-3);flex:none}
+.search-box input{width:100%;min-width:0;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:12.5px}
+.search-box input::placeholder{color:var(--text-3)}
+.select{height:36px;padding:0 28px 0 10px;border:1px solid var(--line);background:var(--surface);color:var(--text-2);border-radius:9px;font:inherit;font-size:12.5px;cursor:pointer;appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--text-3) 50%),linear-gradient(135deg,var(--text-3) 50%,transparent 50%);background-position:calc(100% - 14px) 15px,calc(100% - 10px) 15px;background-size:4px 4px,4px 4px;background-repeat:no-repeat}
+.view-toggle{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.view-toggle button{width:36px;height:34px;display:flex;align-items:center;justify-content:center;background:var(--surface);border:0;color:var(--text-3);cursor:pointer}
+.view-toggle button.active{background:var(--surface-3);color:var(--text)}
+.view-toggle button + button{border-left:1px solid var(--line)}
+.filter-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.filter-chips button{border:1px solid var(--line);background:var(--surface);color:var(--text-3);border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:600;cursor:pointer}
+.filter-chips button:hover{color:var(--text-2);border-color:var(--line-2)}
+.filter-chips button.active{background:rgba(0,164,220,.13);border-color:rgba(0,164,220,.4);color:#8fe0ff}
+
+/* ── Poster grid and table ───────────────────────────────────── */
+.poster-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:18px 14px}
+.poster-grid .poster-card{width:auto}
+@media (min-width:900px){.poster-grid{grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}}
+@media (min-width:1280px){.poster-grid{grid-template-columns:repeat(auto-fill,minmax(178px,1fr))}}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.mobile-list{display:none}
+table{width:100%;border-collapse:collapse;min-width:760px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);font-size:12px;vertical-align:middle}
+th{font-size:10.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--text-3);background:rgba(255,255,255,.02);position:sticky;top:0;z-index:1}
+tr:last-child td{border-bottom:0}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:rgba(255,255,255,.035)}
+.td-title{font-weight:600;color:var(--text)}
+.td-sub{font-size:10.5px;color:var(--text-3);margin-top:1px}
+.mini-thumb{width:30px;height:45px;border-radius:5px;background:linear-gradient(150deg,var(--p1),var(--p2));position:relative;overflow:hidden;flex:none}
+.mini-thumb::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 40%,rgba(0,0,0,.5))}
+.confidence{font-family:var(--mono);font-size:11.5px;color:var(--text-2);font-variant-numeric:tabular-nums}
+.confidence.low{color:#ffb4b4}
+.confidence.mid{color:#ffd27a}
+.confidence.high{color:#8be7bb}
+
+/* ── Empty / loading ─────────────────────────────────────────── */
+.empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:56px 20px;border:1px dashed var(--line-2);border-radius:16px;background:rgba(255,255,255,.015)}
+.empty.compact{padding:28px 16px}
+.empty-icon{width:52px;height:52px;border-radius:14px;display:flex;align-items:center;justify-content:center;background:rgba(0,164,220,.10);border:1px solid rgba(0,164,220,.22);color:var(--accent);margin-bottom:4px}
+.empty h3{font-size:16px}
+.empty p{max-width:420px;color:var(--text-3);font-size:12.5px}
+.spinner{width:16px;height:16px;border:2px solid rgba(255,255,255,.18);border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Item detail ─────────────────────────────────────────────── */
+.item-hero{position:relative;border-radius:20px;overflow:hidden;border:1px solid var(--line);margin-bottom:18px;background:var(--surface)}
+.hero-backdrop{position:absolute;inset:0;background:linear-gradient(120deg,var(--p1),var(--p2));opacity:.55}
+.hero-backdrop::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(10,12,16,.15),rgba(10,12,16,.92) 78%),radial-gradient(90% 80% at 80% 0%,transparent 20%,rgba(10,12,16,.5))}
+.hero-inner{position:relative;display:flex;gap:24px;align-items:flex-end;padding:34px 26px 24px;min-height:300px}
+.hero-poster{width:190px;flex:none;border-radius:14px;overflow:hidden;box-shadow:0 22px 50px rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.12)}
+.hero-poster .poster-art{border-radius:14px}
+.hero-info{min-width:0;flex:1;padding-bottom:2px}
+.hero-kicker{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:#9fe3ff;font-weight:700;margin-bottom:5px}
+.hero-title{font-size:clamp(26px,3.2vw,44px);line-height:1.06;font-weight:750;letter-spacing:-.035em;margin-bottom:4px;text-shadow:0 4px 26px rgba(0,0,0,.45)}
+.hero-original{font-size:13px;color:var(--text-2);margin-bottom:11px}
+.hero-badges{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:11px}
+.hero-overview{max-width:72ch;color:var(--text-2);font-size:13px;line-height:1.6;margin-bottom:15px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.hero-actions{display:flex;gap:8px;flex-wrap:wrap}
+.detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.kv{display:grid;grid-template-columns:112px 1fr;gap:7px 12px;font-size:12.5px}
+.kv dt{color:var(--text-3)}
+.kv dd{color:var(--text);margin:0;min-width:0;overflow-wrap:anywhere}
+.code{background:#0b0e13;border:1px solid var(--line);border-radius:10px;padding:13px;font-family:var(--mono);font-size:11.5px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;color:#c8d4e2;max-height:320px;overflow:auto}
+.prev-tabs{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap}
+.prev-tabs button{border:1px solid var(--line);background:var(--surface);color:var(--text-3);border-radius:7px;padding:5px 10px;font-size:11.5px;font-weight:600;cursor:pointer}
+.prev-tabs button.active{background:rgba(0,164,220,.13);border-color:rgba(0,164,220,.4);color:#8fe0ff}
+.candidate-list{display:flex;flex-direction:column;gap:10px}
+.candidate{display:flex;gap:14px;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--surface);align-items:flex-start}
+.candidate.selected{border-color:rgba(0,164,220,.55);background:rgba(0,164,220,.06)}
+.candidate-poster{width:58px;flex:none;aspect-ratio:2/3;border-radius:7px;background:linear-gradient(150deg,var(--p1),var(--p2));position:relative;overflow:hidden}
+.candidate-poster span{position:absolute;right:-2px;bottom:-4px;font-size:34px;font-weight:700;color:rgba(255,255,255,.25)}
+.candidate-main{flex:1;min-width:0}
+.candidate-title{font-weight:650;font-size:13.5px}
+.candidate-sub{font-size:11px;color:var(--text-3);margin-top:2px}
+.feature-bars{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin-top:9px}
+.feature{font-size:9.5px;color:var(--text-3)}
+.feature-bar{height:4px;border-radius:999px;background:var(--surface-3);margin-top:3px;overflow:hidden}
+.feature-bar span{display:block;height:100%;background:var(--accent);border-radius:999px}
+.candidate-side{display:flex;flex-direction:column;align-items:flex-end;gap:7px;flex:none}
+
+/* ── Review workbench ────────────────────────────────────────── */
+.review-head-actions{display:flex;gap:8px;flex-wrap:wrap}
+.review-grid{display:grid;grid-template-columns:minmax(320px,390px) minmax(0,1fr);gap:14px;align-items:start}
+.review-list{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:7px;max-height:calc(100vh - 190px);overflow:auto;position:sticky;top:86px}
+.review-item{display:grid;grid-template-columns:auto 46px minmax(0,1fr) auto;gap:9px;align-items:center;padding:9px;border-radius:10px;cursor:pointer;border:1px solid transparent}
+.review-item:hover{background:rgba(255,255,255,.035)}
+.review-item.active{background:rgba(0,164,220,.08);border-color:rgba(0,164,220,.28)}
+.mini-poster{width:46px;aspect-ratio:2/3;border-radius:6px;background:linear-gradient(150deg,var(--p1),var(--p2));position:relative;overflow:hidden;flex:none}
+.mini-poster span{position:absolute;right:-2px;bottom:-6px;font-size:28px;font-weight:700;color:rgba(255,255,255,.25)}
+.review-item-title{font-size:12.5px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.review-item-sub{font-size:10.5px;color:var(--text-3);margin-top:2px}
+.review-detail{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;min-width:0}
+.review-detail-head{display:flex;gap:13px;align-items:flex-start;padding-bottom:13px;border-bottom:1px solid var(--line);margin-bottom:13px}
+.review-detail-head .mini-poster{width:64px}
+.review-detail-title{font-size:18px;font-weight:700;line-height:1.2}
+.review-detail-sub{font-size:11.5px;color:var(--text-3);margin-top:3px}
+.op-list{display:flex;flex-direction:column;gap:8px}
+.op{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px;padding:10px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.012)}
+.op.selected{border-color:rgba(0,164,220,.28);background:rgba(0,164,220,.05)}
+.op-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:5px}
+.op-kind{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+.op-reason{font-size:11px;color:var(--text-3);margin-top:4px}
+.op-path{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-family:var(--mono);font-size:10.5px;color:var(--text-2);overflow-wrap:anywhere}
+.path-input{flex:1;min-width:160px;background:#0b0e13;border:1px solid var(--line);border-radius:6px;color:var(--text);font-family:var(--mono);font-size:10.5px;padding:5px 7px;outline:0}
+.path-input:focus{border-color:rgba(0,164,220,.55)}
+.check{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;width:18px;height:18px}
+.check input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer;margin:0}
+.review-bar{position:sticky;bottom:14px;z-index:15;display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:rgba(17,21,27,.94);backdrop-filter:blur(14px);border:1px solid var(--line-2);border-radius:12px;padding:10px 13px;margin-top:14px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+@media (max-width:640px){.review-bar{bottom:70px;padding:8px 10px;gap:8px}.review-bar-stats{font-size:11px;gap:6px}.review-bar .btn-ghost{display:none}.review-bar .btn{padding:0 10px;font-size:12px}}
+.review-bar-stats{font-size:12px;color:var(--text-2);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.review-bar .grow{flex:1}
+.apply-banner{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:rgba(45,190,127,.08);border:1px solid rgba(45,190,127,.28);border-radius:12px;padding:10px 13px;margin-bottom:14px;font-size:12.5px;color:#a7edcc}
+.preflight{display:flex;align-items:flex-start;gap:7px;font-size:11.5px;color:#ffd27a;background:rgba(245,165,36,.08);border:1px solid rgba(245,165,36,.2);border-radius:8px;padding:8px 10px;margin-top:10px}
+
+/* ── Activity / runs ─────────────────────────────────────────── */
+.run-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:rgba(0,164,220,.07);border:1px solid rgba(0,164,220,.24);border-radius:10px;padding:8px 11px;margin-top:10px;font-size:12px;color:#a9e8ff}
+.progress{height:5px;border-radius:999px;background:var(--surface-3);overflow:hidden;flex:1;min-width:110px}
+.progress-bar{height:100%;background:linear-gradient(90deg,var(--accent),#7bd0ee);border-radius:999px;transition:width .35s ease}
+.run-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(260px,.85fr);gap:14px;align-items:start}
+.stage-stepper{display:flex;align-items:flex-start;gap:0;overflow-x:auto;padding:4px 0 8px;scrollbar-width:none}
+.stage{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:86px;position:relative;flex:1}
+.stage::after{content:"";position:absolute;top:11px;left:50%;width:100%;height:1px;background:var(--line-2);z-index:0}
+.stage:last-child::after{display:none}
+.stage-dot{width:23px;height:23px;border-radius:50%;border:1px solid var(--line-2);background:var(--surface);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text-3);z-index:1;position:relative}
+.stage.done .stage-dot{background:rgba(45,190,127,.16);border-color:rgba(45,190,127,.5);color:var(--green)}
+.stage.active .stage-dot{background:rgba(0,164,220,.18);border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 4px rgba(0,164,220,.10)}
+.stage.fail .stage-dot{background:rgba(240,90,90,.15);border-color:var(--red);color:var(--red)}
+.stage-label{font-size:10.5px;color:var(--text-3);text-align:center;white-space:nowrap}
+.stage.active .stage-label{color:var(--text)}
+.run-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:8px}
+.stat{background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:9px;padding:9px 10px}
+.stat-value{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15}
+.stat-label{font-size:10px;color:var(--text-3);margin-top:2px}
+.log{background:#080b0f;border:1px solid var(--line);border-radius:10px;padding:11px;max-height:300px;overflow:auto;font-family:var(--mono);font-size:11px;line-height:1.7}
+.log-line{display:flex;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.log-time{color:#5c6978;flex:none}
+.log-level{width:42px;flex:none;font-weight:600}
+.log-level.info{color:#7bd0ee}.log-level.warn{color:#ffd27a}.log-level.error{color:#ff9b9b}.log-level.ok{color:#8be7bb}
+.log-msg{color:#c8d4e2;min-width:0}
+.run-list{display:flex;flex-direction:column;gap:8px}
+.run-card{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface);cursor:pointer}
+.run-card:hover{border-color:var(--line-2);background:var(--surface-2)}
+.run-card-main{min-width:0;flex:1}
+.run-card-title{font-size:12.5px;font-weight:600}
+.run-card-sub{font-size:10.5px;color:var(--text-3);margin-top:2px}
+
+/* ── Settings ────────────────────────────────────────────────── */
+.settings-layout{display:grid;grid-template-columns:190px minmax(0,1fr);gap:18px;align-items:start}
+.settings-nav{display:flex;flex-direction:column;gap:3px;position:sticky;top:86px}
+.settings-nav button{display:flex;align-items:center;gap:8px;text-align:left;background:none;border:0;color:var(--text-3);padding:9px 10px;border-radius:8px;font-size:12.5px;font-weight:600;cursor:pointer}
+.settings-nav button:hover{background:var(--surface-2);color:var(--text-2)}
+.settings-nav button.active{background:rgba(0,164,220,.10);color:#8fe0ff}
+.settings-content{min-width:0}
+.settings-content .panel{padding:20px}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field.full{grid-column:1/-1}
+.field label,.field > span:first-child{font-size:11.5px;font-weight:600;color:var(--text-2)}
+.input,textarea.input,select.input{width:100%;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:12.5px;padding:9px 10px;outline:0}
+.input:focus{border-color:rgba(0,164,220,.55);box-shadow:0 0 0 3px rgba(0,164,220,.10)}
+textarea.input{resize:vertical;min-height:120px;font-family:var(--mono);font-size:11.5px;line-height:1.55}
+.hint{font-size:10.5px;color:var(--text-3)}
+.field-error{font-size:11px;color:#ff9b9b}
+.secret{display:flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--text-2)}
+.secret .mono{font-size:11px;color:var(--text-3)}
+.form-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.setting-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}
+.setting-row:last-child{border-bottom:0}
+.setting-row-main{min-width:0}
+.setting-row-title{font-size:12.5px;font-weight:600}
+.setting-row-sub{font-size:10.5px;color:var(--text-3);margin-top:2px}
+.switch{position:relative;display:inline-flex;width:38px;height:22px;flex:none}
+.switch input{opacity:0;width:0;height:0}
+.switch span{position:absolute;inset:0;background:var(--surface-3);border:1px solid var(--line-2);border-radius:999px;cursor:pointer;transition:background .15s}
+.switch span::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--text-3);transition:transform .15s,background .15s}
+.switch input:checked + span{background:rgba(0,164,220,.35);border-color:rgba(0,164,220,.6)}
+.switch input:checked + span::after{transform:translateX(16px);background:var(--accent)}
+.cap-list{display:flex;gap:4px;flex-wrap:wrap}
+.cap{font-size:9.5px;font-weight:600;color:var(--text-3);border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-family:var(--mono)}
+
+/* ── Drawer, modal, toast ────────────────────────────────────── */
+.drawer-backdrop{position:fixed;inset:0;z-index:70;background:rgba(4,6,9,.66);backdrop-filter:blur(5px);display:flex;justify-content:flex-end}
+.drawer{width:min(640px,100%);height:100%;background:var(--surface);border-left:1px solid var(--line-2);box-shadow:var(--shadow);overflow:auto;animation:slidein .2s ease-out}
+@keyframes slidein{from{transform:translateX(30px);opacity:.4}to{transform:none;opacity:1}}
+.drawer-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px;background:rgba(17,21,27,.95);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.drawer-body{padding:18px}
+.modal-backdrop{position:fixed;inset:0;z-index:80;background:rgba(4,6,9,.72);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px}
+.modal{width:min(560px,100%);max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow:auto;background:var(--surface);border:1px solid var(--line-2);border-radius:18px;box-shadow:var(--shadow);animation:pop .16s ease-out}
+.modal.wide{width:min(760px,100%)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 18px 12px}
+.modal-head h2{font-size:18px}
+.modal-body{padding:0 18px 16px;color:var(--text-2);font-size:13px}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:13px 18px 18px;border-top:1px solid var(--line);flex-wrap:wrap}
+.wizard-steps{display:flex;gap:6px;margin-bottom:18px;flex-wrap:wrap}
+.wizard-step{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--text-3);background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:3px 8px}
+.wizard-step.active{color:#8fe0ff;border-color:rgba(0,164,220,.4);background:rgba(0,164,220,.1)}
+.wizard-step.done{color:#8be7bb;border-color:rgba(45,190,127,.3)}
+.type-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.type-card{border:1px solid var(--line);background:var(--surface-2);border-radius:10px;padding:13px 8px;text-align:center;cursor:pointer;color:var(--text-2);font-size:12px;font-weight:600}
+.type-card.active{border-color:rgba(0,164,220,.55);background:rgba(0,164,220,.1);color:#8fe0ff}
+.type-card .type-icon{font-size:19px;display:block;margin-bottom:4px}
+.toast-stack{position:fixed;right:20px;bottom:20px;z-index:90;display:flex;flex-direction:column;gap:8px;max-width:min(360px,calc(100vw - 32px))}
+.toast{display:flex;align-items:flex-start;gap:9px;background:rgba(23,28,36,.96);border:1px solid var(--line-2);border-left:3px solid var(--accent);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--text);box-shadow:0 14px 36px rgba(0,0,0,.45);animation:toastin .2s ease-out}
+.toast.tone-success{border-left-color:var(--green)}
+.toast.tone-warning{border-left-color:var(--amber)}
+.toast.tone-danger{border-left-color:var(--red)}
+.toast.out{opacity:0;transform:translateY(4px);transition:.2s}
+.toast-dot{width:7px;height:7px;border-radius:50%;background:var(--accent);margin-top:5px;flex:none}
+.toast.tone-success .toast-dot{background:var(--green)}
+.toast.tone-warning .toast-dot{background:var(--amber)}
+.toast.tone-danger .toast-dot{background:var(--red)}
+@keyframes toastin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.progress-modal{display:flex;flex-direction:column;gap:12px;align-items:center;text-align:center;padding:12px 0 4px}
+.progress-modal .spinner{width:28px;height:28px;border-width:3px}
+.progress-modal .progress{width:100%;height:6px}
+
+/* ── Search overlay ──────────────────────────────────────────── */
+.search-overlay{position:fixed;inset:0;z-index:72;background:rgba(4,6,9,.72);backdrop-filter:blur(7px);display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 24px}
+.search-panel{width:min(780px,100%);max-height:84vh;max-height:84dvh;overflow:auto;background:var(--surface);border:1px solid var(--line-2);border-radius:18px;box-shadow:var(--shadow);padding:14px}
+.search-input-row{display:flex;align-items:center;gap:9px;padding:4px 4px 10px;border-bottom:1px solid var(--line);margin-bottom:11px}
+.search-input-row svg{color:var(--text-3)}
+.search-input-row input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--text);font:inherit;font-size:16px}
+.search-input-row input::placeholder{color:var(--text-3)}
+.search-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:12px 10px}
+.search-card{background:none;border:0;padding:0;text-align:left;cursor:pointer;color:inherit;min-width:0}
+.search-card .poster-art{border-radius:8px}
+.search-card .poster-title{font-size:11.5px}
+.result-group{margin-bottom:16px}
+.result-head{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:700;color:var(--text-2);margin-bottom:8px}
+.result-head span{font-size:10px;color:var(--text-3);background:var(--surface-2);border-radius:999px;padding:1px 6px}
+.search-hint{display:flex;flex-direction:column;gap:8px;padding:18px 4px}
+.search-hint-title{font-size:11.5px;font-weight:700;color:var(--text-3);letter-spacing:.06em;text-transform:uppercase}
+
+/* ── Mobile nav ──────────────────────────────────────────────── */
+.mobile-nav{display:none;position:fixed;left:0;right:0;bottom:0;z-index:40;background:rgba(10,12,16,.94);backdrop-filter:blur(18px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+.mobile-nav-inner{display:flex;height:62px;padding-left:max(10px,env(safe-area-inset-left,0px));padding-right:max(10px,env(safe-area-inset-right,0px))}
+.mobile-nav button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;background:none;border:0;color:var(--text-3);font-size:10px;font-weight:600;cursor:pointer;border-radius:8px}
+.mobile-nav button.active{color:var(--accent)}
+
+/* ── Responsive ──────────────────────────────────────────────── */
+@media (max-width:1100px){
+  .search-trigger{min-width:auto;max-width:230px}
+  .search-trigger span{display:none}
+  .topbar-spacer{flex:0}
+  .brand{flex:1}
+  .review-grid{grid-template-columns:minmax(280px,340px) minmax(0,1fr)}
+}
+@media (max-width:860px){
+  .nav{display:none}
+  .library-grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+  .review-grid{grid-template-columns:1fr}
+  .review-list{position:static;max-height:none}
+  .detail-grid{grid-template-columns:1fr}
+  .run-grid{grid-template-columns:1fr}
+  .settings-layout{grid-template-columns:1fr}
+  .settings-nav{position:static;flex-direction:row;overflow-x:auto;padding-bottom:2px}
+  .settings-nav button{white-space:nowrap}
+}
+@media (max-width:640px){
+  .topbar-inner{height:56px;gap:8px}
+  .brand-name{font-size:14px}
+  .brand-mark{width:21px;height:21px}
+  .proto-pill{display:none}
+  .topbar .avatar{width:32px;height:32px}
+  .search-trigger{width:36px;min-width:36px;max-width:36px;padding:0;justify-content:center;border-color:transparent;background:transparent}
+  .search-trigger kbd{display:none}
+  .page{padding-top:18px;padding-bottom:92px}
+  .h1{font-size:25px}
+  .library-grid{grid-template-columns:1fr}
+  .library-card{border-radius:14px}
+  .collage{aspect-ratio:16/7.6}
+  .poster-grid{grid-template-columns:repeat(auto-fill,minmax(122px,1fr));gap:15px 10px}
+  .row-scroller{gap:10px}
+  .poster-card{width:132px}
+  .poster-grid .poster-card{width:auto}
+  .row-arrow{display:none}
+  .library-title-row h1{font-size:23px}
+  .header-actions{width:100%}
+  .header-actions .btn{flex:1}
+  .hero-inner{flex-direction:column;align-items:flex-start;gap:14px;padding:22px 16px 18px;min-height:0}
+  .hero-poster{width:112px}
+  .hero-title{font-size:26px}
+  .hero-overview{-webkit-line-clamp:4}
+  .hero-actions .btn{font-size:12px;height:34px}
+  .item-hero{border-radius:15px}
+  .review-detail{padding:12px}
+  .review-detail-head .mini-poster{width:52px}
+  .review-bar{bottom:76px;position:sticky}
+  .form-grid{grid-template-columns:1fr}
+  .type-grid{grid-template-columns:1fr}
+  .search-overlay{padding:0;align-items:stretch}
+  .search-panel{border-radius:0;max-height:100vh;max-height:100dvh;height:100%;border:0}
+  .mobile-nav{display:block}
+  .modal-backdrop{padding:0;align-items:flex-end}
+  .modal{width:100%;max-height:92vh;max-height:92dvh;border-radius:18px 18px 0 0}
+  .drawer{width:100%}
+  .toast-stack{right:16px;left:16px;bottom:calc(78px + env(safe-area-inset-bottom,0px));max-width:none}
+  .stage{min-width:72px}
+  .table-wrap{display:none}
+  .mobile-list{display:flex;flex-direction:column;gap:8px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+</style>
+<button class="skip-link" data-action="skip-main">跳到主要内容</button>
+<div id="app"></div>
+<div id="modal-root" hidden></div>
+<div id="toast-root" class="toast-stack" role="status" aria-live="polite"></div>
+<script>
+/* ── Data ────────────────────────────────────────────────────── */
+const ART = [
+  ['#123c4a','#d47a3a'],['#3b1220','#8e2f4a'],['#26331b','#c9b98a'],['#201a3d','#5b4b9e'],
+  ['#3c1a12','#b35a2e'],['#1b2b38','#6a93a8'],['#2c1d12','#c08a5a'],['#101c2c','#2f6f8f'],
+  ['#2b1230','#8a3d80'],['#15251f','#4f8f6a'],['#2a2414','#a88a3a'],['#1a1a1a','#6a6a6a'],
+  ['#1f2d3a','#d1a15a'],['#2b1a1a','#a14c4c'],['#182a2a','#4f9c9c'],['#241d35','#8b6cc1']
+];
+let seq = 0;
+function mk(o){
+  const item = Object.assign({
+    kind:'movie', status:'applied', confidence:95, rating:8.0, runtime:120,
+    genres:'剧情', overview:'示例简介：这是一条用于演示媒体库浏览与整理流程的模拟数据。',
+    provider:'TMDB', providerId:String(100000 + seq), season:1, episode:1,
+    matchedTitle:null, scrapedAt:null
+  }, o);
+  item.art = o.art || ART[seq % ART.length];
+  item.libraryId = item.lib;
+  seq += 1;
+  return item;
+}
+
+const items = [
+  mk({id:'dune2', lib:'movies', title:'沙丘：第二部', original:'Dune: Part Two', year:2024, status:'applied', confidence:96, rating:8.5, runtime:166, genres:'科幻 / 冒险', source:'/Movies/沙丘2.Dune.Part.Two.2024.2160p.mkv', providerId:'693134', overview:'保罗·厄崔迪与弗雷曼人联手，踏上复仇之路，同时面对预言与权力的代价。'}),
+  mk({id:'substance', lib:'movies', title:'某种物质', original:'The Substance', year:2024, status:'needs_review', confidence:82, rating:7.3, runtime:141, genres:'恐怖 / 剧情', source:'/Movies/The.Substance.2024.1080p.WEB-DL.mkv', providerId:'933260', overview:'一位过气明星使用一种神秘药物，试图重获青春，却发现代价远超想象。'}),
+  mk({id:'poor-things', lib:'movies', title:'可怜的东西', original:'Poor Things', year:2023, status:'needs_review', confidence:58, rating:7.8, runtime:141, genres:'奇幻 / 喜剧', source:'/Movies/Poor.Things.2023.1080p.BluRay.mkv', providerId:'792307', overview:'被科学家复活的女子踏上横跨大陆的自我发现旅程。'}),
+  mk({id:'robot-dreams', lib:'movies', title:'机器人之梦', original:'Robot Dreams', year:2023, status:'needs_review', confidence:72, rating:8.1, runtime:102, genres:'动画 / 剧情', source:'/Movies/Robot.Dreams.2023.1080p.mkv', providerId:'1000001', overview:'一只狗与一台机器人之间的友谊，在纽约的夏天展开。'}),
+  mk({id:'anatomy', lib:'movies', title:'坠落的审判', original:'Anatomy of a Fall', year:2023, status:'planned', confidence:88, rating:7.7, runtime:151, genres:'剧情 / 悬疑', source:'/Movies/Anatomy.of.a.Fall.2023.1080p.mkv', providerId:'915935', overview:'一位作家被指控谋杀丈夫，审判逐渐揭开婚姻的裂痕。'}),
+  mk({id:'boy-heron', lib:'movies', title:'你想活出怎样的人生', original:'The Boy and the Heron', year:2023, status:'failed', confidence:41, rating:7.4, runtime:124, genres:'动画 / 奇幻', source:'/Movies/The.Boy.and.the.Heron.2023.2160p.mkv', providerId:'508883', overview:'少年在奇幻世界中寻找母亲与自我。'}),
+  mk({id:'oppenheimer', lib:'movies', title:'奥本海默', original:'Oppenheimer', year:2023, status:'applied', confidence:97, rating:8.6, runtime:180, genres:'传记 / 剧情', source:'/Movies/Oppenheimer.2023.2160p.mkv', providerId:'872585', overview:'原子弹之父的崛起、荣耀与审判。'}),
+  mk({id:'zone', lib:'movies', title:'利益区域', original:'The Zone of Interest', year:2023, status:'needs_review', confidence:64, rating:7.4, runtime:105, genres:'历史 / 剧情', source:'/Movies/The.Zone.of.Interest.2023.1080p.mkv', providerId:'905369', overview:'奥斯维辛指挥官一家在集中营旁的生活。'}),
+  mk({id:'barbie', lib:'movies', title:'芭比', original:'Barbie', year:2023, status:'applied', confidence:94, rating:7.0, runtime:114, genres:'喜剧 / 奇幻', source:'/Movies/Barbie.2023.1080p.mkv', providerId:'346698', overview:'芭比离开粉色世界，进入真实世界寻找自我。'}),
+  mk({id:'spiderverse', lib:'movies', title:'蜘蛛侠：纵横宇宙', original:'Spider-Man: Across the Spider-Verse', year:2023, status:'applied', confidence:93, rating:8.4, runtime:140, genres:'动画 / 动作', source:'/Movies/Spider-Man.Across.the.Spider-Verse.2023.2160p.mkv', providerId:'569094', overview:'迈尔斯穿越多元宇宙，面对新的威胁与选择。'}),
+  mk({id:'furiosa', lib:'movies', title:'疯狂的麦克斯：狂暴女神', original:'Furiosa', year:2024, status:'planned', confidence:86, rating:7.5, runtime:148, genres:'动作 / 冒险', source:'/Movies/Furiosa.2024.2160p.mkv', providerId:'786892', overview:'狂暴女神的前传故事，在废土中求生与复仇。'}),
+  mk({id:'challengers', lib:'movies', title:'挑战者', original:'Challengers', year:2024, status:'applied', confidence:91, rating:7.1, runtime:131, genres:'剧情 / 运动', source:'/Movies/Challengers.2024.1080p.mkv', providerId:'937287', overview:'网球教练与两位球员之间的情感角力。'}),
+
+  mk({id:'blossoms', lib:'tv', title:'繁花', original:'Blossoms Shanghai', year:2023, kind:'episode', season:1, episode:3, status:'applied', confidence:95, rating:8.5, runtime:45, genres:'剧情 / 年代', source:'/TV/繁花/Season 01/繁花.S01E03.mkv', providerId:'229971', overview:'九十年代上海，阿宝在时代浪潮中沉浮。'}),
+  mk({id:'three-body', lib:'tv', title:'三体', original:'Three-Body', year:2023, kind:'episode', season:1, episode:5, status:'applied', confidence:92, rating:8.7, runtime:45, genres:'科幻 / 剧情', source:'/TV/三体/Season 01/三体.S01E05.mkv', providerId:'220924', overview:'物理学家接连自杀，一场跨越星际的危机逐渐浮现。'}),
+  mk({id:'last-of-us', lib:'tv', title:'最后生还者', original:'The Last of Us', year:2023, kind:'episode', season:1, episode:2, status:'needs_review', confidence:79, rating:8.7, runtime:55, genres:'剧情 / 冒险', source:'/TV/The.Last.of.Us/Season 01/The.Last.of.Us.S01E02.mkv', providerId:'100088', overview:'乔尔护送艾莉穿越末日后的美国。'}),
+  mk({id:'succession', lib:'tv', title:'继承之战', original:'Succession', year:2023, kind:'episode', season:4, episode:10, status:'applied', confidence:96, rating:8.9, runtime:60, genres:'剧情 / 商战', source:'/TV/Succession/Season 04/Succession.S04E10.mkv', providerId:'76331', overview:'罗伊家族的权力争夺走向终局。'}),
+  mk({id:'the-bear', lib:'tv', title:'熊家餐馆', original:'The Bear', year:2024, kind:'episode', season:3, episode:1, status:'applied', confidence:90, rating:8.6, runtime:30, genres:'剧情 / 喜剧', source:'/TV/The.Bear/Season 03/The.Bear.S03E01.mkv', providerId:'136315', overview:'一家三明治店转型为高级餐厅的混乱与热爱。'}),
+  mk({id:'shogun', lib:'tv', title:'幕府将军', original:'Shōgun', year:2024, kind:'episode', season:1, episode:4, status:'planned', confidence:87, rating:8.7, runtime:60, genres:'历史 / 剧情', source:'/TV/Shogun/Season 01/Shogun.S01E04.mkv', providerId:'126308', overview:'1600 年的日本，权力、忠诚与战争交织。'}),
+  mk({id:'long-season', lib:'tv', title:'漫长的季节', original:'The Long Season', year:2023, kind:'episode', season:1, episode:6, status:'applied', confidence:97, rating:9.4, runtime:55, genres:'悬疑 / 剧情', source:'/TV/漫长的季节/Season 01/漫长的季节.S01E06.mkv', providerId:'228238', overview:'一桩旧案在东北小城重新浮出水面。'}),
+  mk({id:'genius-friend', lib:'tv', title:'我的天才女友', original:'My Brilliant Friend', year:2024, kind:'episode', season:4, episode:1, status:'needs_review', confidence:68, rating:8.8, runtime:60, genres:'剧情 / 年代', source:'/TV/My.Brilliant.Friend/Season 04/My.Brilliant.Friend.S04E01.mkv', providerId:'89647', overview:'两位女性在那不勒斯跨越一生的友谊。'}),
+  mk({id:'slow-horses', lib:'tv', title:'流人', original:'Slow Horses', year:2024, kind:'episode', season:4, episode:2, status:'applied', confidence:93, rating:8.2, runtime:45, genres:'惊悚 / 剧情', source:'/TV/Slow.Horses/Season 04/Slow.Horses.S04E02.mkv', providerId:'95480', overview:'军情五处的失意特工再次被卷入危机。'}),
+
+  mk({id:'frieren', lib:'anime', title:'葬送的芙莉莲', original:'Frieren: Beyond Journey\'s End', year:2023, kind:'episode', season:1, episode:12, status:'applied', confidence:98, rating:9.0, runtime:24, genres:'奇幻 / 冒险', source:'/Anime/葬送的芙莉莲/Season 01/葬送的芙莉莲.S01E12.mkv', providerId:'209867', overview:'勇者之旅结束后，精灵魔法使开始理解人类的时间。'}),
+  mk({id:'aot', lib:'anime', title:'进击的巨人 最终季', original:'Attack on Titan: The Final Season', year:2023, kind:'episode', season:4, episode:28, status:'applied', confidence:96, rating:9.1, runtime:24, genres:'动作 / 奇幻', source:'/Anime/进击的巨人/Season 04/进击的巨人.S04E28.mkv', providerId:'1429', overview:'人类与巨人之间的战争走向最终答案。'}),
+  mk({id:'demon-slayer', lib:'anime', title:'鬼灭之刃 柱训练篇', original:'Demon Slayer: Hashira Training Arc', year:2024, kind:'episode', season:4, episode:3, status:'planned', confidence:89, rating:8.6, runtime:24, genres:'动作 / 奇幻', source:'/Anime/鬼灭之刃/Season 04/鬼灭之刃.S04E03.mkv', providerId:'225289', overview:'炭治郎与柱们为最终决战进行训练。'}),
+  mk({id:'spy-family', lib:'anime', title:'间谍过家家', original:'SPY×FAMILY', year:2024, kind:'episode', season:2, episode:5, status:'applied', confidence:94, rating:8.4, runtime:24, genres:'喜剧 / 动作', source:'/Anime/间谍过家家/Season 02/间谍过家家.S02E05.mkv', providerId:'206209', overview:'间谍、杀手与超能力少女组成的伪装家庭。'}),
+  mk({id:'dungeon-meshi', lib:'anime', title:'迷宫饭', original:'Delicious in Dungeon', year:2024, kind:'episode', season:1, episode:7, status:'needs_review', confidence:76, rating:8.5, runtime:24, genres:'奇幻 / 喜剧', source:'/Anime/迷宫饭/Season 01/迷宫饭.S01E07.mkv', providerId:'207757', overview:'冒险者们在迷宫里烹饪魔物，寻找失踪的同伴。'}),
+  mk({id:'apothecary', lib:'anime', title:'药屋少女的呢喃', original:'The Apothecary Diaries', year:2023, kind:'episode', season:1, episode:9, status:'applied', confidence:93, rating:8.7, runtime:24, genres:'悬疑 / 古装', source:'/Anime/药屋少女的呢喃/Season 01/药屋少女的呢喃.S01E09.mkv', providerId:'215857', overview:'药学少女在后宫中破解一桩桩谜案。'}),
+  mk({id:'dandadan', lib:'anime', title:'胆大党', original:'DAN DA DAN', year:2024, kind:'episode', season:1, episode:4, status:'applied', confidence:91, rating:8.5, runtime:24, genres:'奇幻 / 喜剧', source:'/Anime/胆大党/Season 01/胆大党.S01E04.mkv', providerId:'226376', overview:'灵异与外星人同时闯入高中生的日常。'}),
+  mk({id:'makeine', lib:'anime', title:'败犬女主太多了', original:'Makeine: Too Many Losing Heroines!', year:2024, kind:'episode', season:1, episode:2, status:'needs_review', confidence:62, rating:8.2, runtime:24, genres:'喜剧 / 校园', source:'/Anime/败犬女主太多了/Season 01/败犬女主太多了.S01E02.mkv', providerId:'230777', overview:'败犬女主们的青春喜剧。'}),
+  mk({id:'haikyuu', lib:'anime', title:'排球少年！！垃圾场决战', original:'Haikyu!! The Dumpster Battle', year:2024, status:'failed', confidence:48, rating:8.2, runtime:85, genres:'运动 / 动画', source:'/Anime/排球少年/剧场版/排球少年.垃圾场决战.2024.mkv', providerId:'1000002', overview:'乌野与音驹的宿命对决。'}),
+  mk({id:'suzume', lib:'anime', title:'铃芽之旅', original:'Suzume', year:2022, status:'applied', confidence:95, rating:7.6, runtime:122, genres:'奇幻 / 冒险', source:'/Anime/铃芽之旅/铃芽之旅.2022.mkv', providerId:'916224', overview:'少女踏上关闭灾难之门的旅程。'})
+];
+
+const libraries = [
+  {id:'movies', name:'电影库', type:'电影', typeKey:'movie', endpoint:'OpenList · /Movies', path:'/Movies', count:1284, lastRun:'2 小时前', policy:'review_all', cover:['dune2','substance','poor-things','oppenheimer']},
+  {id:'tv', name:'电视剧库', type:'电视剧', typeKey:'tv', endpoint:'本地 · /media/tv', path:'/media/tv', count:3902, lastRun:'昨天 22:10', policy:'review_all', cover:['blossoms','three-body','succession','shogun']},
+  {id:'anime', name:'动漫库', type:'动漫', typeKey:'anime', endpoint:'OpenList · /Anime', path:'/Anime', count:812, lastRun:'今天 09:40', policy:'auto', cover:['frieren','aot','spy-family','dungeon-meshi']}
+];
+
+const statusMeta = {
+  discovered:{label:'已发现',tone:'neutral'},
+  parsed:{label:'已解析',tone:'neutral'},
+  matched:{label:'已匹配',tone:'blue'},
+  planned:{label:'待应用',tone:'blue'},
+  applied:{label:'已整理',tone:'green'},
+  needs_review:{label:'待审核',tone:'amber'},
+  rejected:{label:'无法识别',tone:'red'},
+  ignored:{label:'已忽略',tone:'neutral'},
+  failed:{label:'失败',tone:'red'},
+  missing:{label:'源缺失',tone:'brown'},
+  pending:{label:'待应用',tone:'blue'},
+  running:{label:'执行中',tone:'blue'},
+  undone:{label:'已撤销',tone:'neutral'},
+  partially_applied:{label:'部分应用',tone:'amber'},
+  applied_cs:{label:'已应用',tone:'green'},
+  cancelled:{label:'已取消',tone:'neutral'},
+  queued:{label:'排队中',tone:'neutral'},
+  completed:{label:'已完成',tone:'green'},
+  interrupted:{label:'已中断',tone:'amber'}
+};
+
+const ICONS = {
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/>',
+  activity:'<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+  chevronDown:'<path d="m6 9 6 6 6-6"/>',
+  chevronRight:'<path d="m9 6 6 6-6 6"/>',
+  more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  close:'<path d="M6 6l12 12M18 6 6 18"/>',
+  arrowLeft:'<path d="M19 12H5m7 7-7-7 7-7"/>',
+  check:'<path d="m5 12 4 4L19 6"/>',
+  alert:'<path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5"/><circle cx="12" cy="17" r=".8"/>',
+  x:'<path d="M6 6l12 12M18 6 6 18"/>',
+  arrowDown:'<path d="M12 4v16m-7-7 7 7 7-7"/>',
+  link:'<path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/>',
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  list:'<path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/>',
+  refresh:'<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/>',
+  scissors:'<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="m8 8 12 12M8 16 20 4"/>',
+  edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+  external:'<path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h6"/>',
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/>',
+  home:'<path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/>',
+  settings:'<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="8" r="2"/><circle cx="20" cy="14" r="2"/>',
+  film:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h18M3 15h18"/>',
+  tv:'<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  sparkle:'<path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8Z"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  play:'<path d="m9 6 9 6-9 6Z"/>',
+  eye:'<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>'
+};
+function icon(name, size=18){
+  const p = ICONS[name] || ICONS.more;
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = n => Number(n).toLocaleString('zh-CN');
+const pad = n => String(n).padStart(2,'0');
+const firstChar = s => (s || '?').trim().slice(0,1);
+const libraryOf = id => libraries.find(l => l.id === id) || libraries[0];
+const itemOf = id => items.find(i => i.id === id);
+const itemsOf = libId => items.filter(i => i.lib === libId);
+const kindLabel = item => item.kind === 'episode' ? '剧集' : '电影';
+const itemSub = item => item.kind === 'episode' ? `${item.year} · S${pad(item.season)}E${pad(item.episode)}` : `${item.year} · ${(item.genres||'剧情').split(' / ')[0]}`;
+const isReviewable = item => item.status === 'needs_review' || item.status === 'planned';
+const reviewItemsOf = libId => itemsOf(libId).filter(isReviewable);
+const reviewCountOf = libId => reviewItemsOf(libId).length;
+const pendingOps = item => opsFor(item).filter(o => o.status === 'pending');
+const opStatus = {};       // op id -> status override
+const opTargets = {};      // op id -> edited target
+function targetDir(item){
+  const root = libraryOf(item.lib)?.path || '/Movies';
+  return item.kind === 'episode' ? `${root}/${item.title}/Season ${pad(item.season)}` : `${root}/${item.title} (${item.year})`;
+}
+function baseName(item){
+  return item.kind === 'episode' ? `${item.title} - S${pad(item.season)}E${pad(item.episode)}` : `${item.title} (${item.year})`;
+}
+function opsFor(item){
+  const dir = targetDir(item);
+  const base = baseName(item);
+  const fallback = item.status === 'applied' ? 'applied' : 'pending';
+  return [
+    {id:`${item.id}-rename`, kind:'rename', label:'重命名', from:item.source, to:`${dir}/${base}.mkv`, confidence:item.confidence, status:opStatus[`${item.id}-rename`] || fallback},
+    {id:`${item.id}-nfo`, kind:'write_text', label:item.kind === 'episode' ? '写入单集 NFO' : '写入 NFO', from:'—', to:`${dir}/${item.kind === 'episode' ? 'episode' : 'movie'}.nfo`, confidence:item.confidence, status:opStatus[`${item.id}-nfo`] || fallback},
+    {id:`${item.id}-poster`, kind:'upload', label:'上传海报', from:'—', to:`${dir}/poster.jpg`, confidence:item.confidence, status:opStatus[`${item.id}-poster`] || fallback}
+  ].map(o => ({...o, to: opTargets[o.id] ?? o.to}));
+}
+function badge(status, extra=''){
+  const m = statusMeta[status] || {label:status, tone:'neutral'};
+  return `<span class="badge tone-${m.tone} ${extra}">${m.tone === 'amber' ? icon('alert',11) : m.tone === 'green' ? icon('check',11) : m.tone === 'red' ? icon('x',11) : ''}${esc(m.label)}</span>`;
+}
+function confidenceClass(v){
+  if (v < 60) return 'low';
+  if (v < 90) return 'mid';
+  return 'high';
+}
+function confidenceLabel(v, lib){
+  if (v >= (lib?.policy === 'auto' ? 90 : 90)) return '可自动应用';
+  if (v >= 60) return '需审核';
+  return '疑似失败';
+}
+function libraryBadgeHtml(lib){
+  const n = reviewCountOf(lib.id);
+  if (n > 0) return `<button class="badge tone-amber library-badge" data-action="go-review" data-lib="${lib.id}" aria-label="查看 ${esc(lib.name)} 的 ${n} 个待审核条目">${icon('alert',11)} 待审核 ${n}</button>`;
+  if (!lib.count) return `<span class="badge tone-neutral library-badge static">未扫描</span>`;
+  return '';
+}
+function posterArt(item){
+  return `<div class="poster-art" style="--p1:${item.art[0]};--p2:${item.art[1]}">
+    <span class="poster-initial">${esc(firstChar(item.title))}</span>
+    <span class="poster-kind">${kindLabel(item)}</span>
+  </div>`;
+}
+
+/* ── State ───────────────────────────────────────────────────── */
+const state = {
+  route:'home', libraryId:'movies', tab:'browse', filter:'all', view:'grid', sort:'recent', q:'',
+  selectionMode:false, selected:new Set(), cardMenu:null, libraryMenu:false, userMenu:false, libMenu:false, runMenu:false,
+  itemId:'dune2', itemTab:'overview', previewTab:'rename',
+  activeReviewId:'substance', selectedReview:new Set(), opSelection:{}, lastApply:null, reviewCleared:false,
+  settingsSection:'endpoints', endpoints:[
+    {id:'ep-1', name:'家庭 OpenList', kind:'OpenList', url:'http://192.168.1.8:5244', path:'/', status:'已连接', caps:['list','rename','upload']},
+    {id:'ep-2', name:'本地媒体', kind:'Local', url:'/media', path:'/media', status:'可用', caps:['list','rename','write']}
+  ],
+  searchOpen:false, searchQuery:'', wizardOpen:false, wizardStep:0,
+  wizard:{name:'', type:'movie', endpoint:'ep-1', path:'/', policy:'review_all', threshold:'90'},
+  run:{active:false, status:'idle', libId:null, mode:'review', stage:'scan', done:0, total:100, logs:[], started:null},
+  runTimer:null,
+  changesets:[
+    {id:'cs-1042', time:'今天 14:30', mode:'审核', status:'partially_applied', stats:{items:18,ops:42,auto:0,review:42}, applied:'14:32'},
+    {id:'cs-1038', time:'昨天 22:10', mode:'自动', status:'applied', stats:{items:64,ops:151,auto:140,review:11}, applied:'22:12'},
+    {id:'cs-1031', time:'12-06 09:20', mode:'审核', status:'planned', stats:{items:9,ops:21,auto:0,review:21}, applied:null},
+    {id:'cs-1024', time:'12-05 18:44', mode:'自动', status:'undone', stats:{items:31,ops:77,auto:77,review:0}, applied:'18:46'}
+  ]
+};
+state.selected.add('substance');
+
+/* ── Review selection helpers ────────────────────────────────── */
+function seedReviewSelection(force=false){
+  const list = reviewItemsOf(state.libraryId);
+  if (!list.length) return;
+  if (force || !list.some(i => i.id === state.activeReviewId)) state.activeReviewId = list[0].id;
+  if (state.selectedReview.size === 0 && !state.reviewCleared) state.selectedReview.add(state.activeReviewId);
+  list.forEach(item => {
+    if (!state.opSelection[item.id]) {
+      state.opSelection[item.id] = new Set(pendingOps(item).map(o => o.id));
+    }
+  });
+}
+function selectedOpsCount(){
+  let n = 0;
+  state.selectedReview.forEach(id => { n += (state.opSelection[id]?.size || 0); });
+  return n;
+}
+function selectedReviewItems(){
+  return [...state.selectedReview].map(itemOf).filter(i => i && isReviewable(i));
+}
+
+/* ── Router ──────────────────────────────────────────────────── */
+const routes = new Set(['home','library','item','review','activity','config','login']);
+function parseHash(){ const h = location.hash.replace(/^#/,''); return routes.has(h) ? h : 'home'; }
+function navigate(route){
+  if (location.hash === '#' + route) { state.route = route; render(); window.scrollTo(0,0); }
+  else location.hash = route;
+}
+window.addEventListener('hashchange', () => {
+  state.route = parseHash();
+  if (state.route === 'review') state.tab = 'review';
+  else if (state.route === 'library' && state.tab === 'review') state.tab = 'browse';
+  state.libraryMenu = state.userMenu = state.libMenu = state.runMenu = false;
+  state.searchOpen = false;
+  const modalRoot = document.getElementById('modal-root');
+  if (modalRoot) { modalRoot.innerHTML = ''; modalRoot.hidden = true; }
+  modalConfirm = null;
+  render();
+  window.scrollTo(0,0);
+});
+
+/* ── Render: shell ───────────────────────────────────────────── */
+function render(){
+  const app = document.getElementById('app');
+  if (state.route === 'login') { app.innerHTML = renderLogin(); return; }
+  app.innerHTML = renderTopbar() + `<main id="main" tabindex="-1">${renderRoute()}</main>` + renderMobileNav() + (state.searchOpen ? renderSearchOverlay() : '');
+  if (state.searchOpen) {
+    const input = document.getElementById('global-search');
+    if (input && document.activeElement !== input) input.focus();
+  }
+}
+function renderTopbar(){
+  return `<header class="topbar"><div class="topbar-inner">
+    <button class="brand" data-action="go-home" aria-label="回到首页">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">MediaSpider</span>
+      <span class="proto-pill">原型 · 模拟数据</span>
+    </button>
+    <nav class="nav" aria-label="主导航">
+      <button class="nav-btn ${state.route==='home'?'active':''}" data-action="go-home">首页</button>
+      <div class="menu-wrap">
+        <button class="nav-btn ${state.route==='library'||state.route==='review'?'active':''}" data-action="toggle-library-menu" aria-expanded="${state.libraryMenu}">媒体库 ${icon('chevronDown',14)}</button>
+        ${state.libraryMenu ? `<div class="menu left">
+          <div class="menu-label">我的媒体库</div>
+          ${libraries.map(l => `<button class="menu-item" data-action="go-library" data-lib="${l.id}"><span class="dot" style="color:${l.id===state.libraryId?'var(--accent)':'var(--text-3)'}"></span><span class="grow">${esc(l.name)}</span><span class="tiny">${reviewCountOf(l.id) ? reviewCountOf(l.id)+' 待审核' : ''}</span></button>`).join('')}
+          <div class="menu-sep"></div>
+          <button class="menu-item" data-action="open-add-library">${icon('plus',15)} 添加媒体库</button>
+        </div>` : ''}
+      </div>
+    </nav>
+    <div class="topbar-spacer"></div>
+    <button class="search-trigger" data-action="open-search" aria-label="搜索">
+      ${icon('search',16)}<span>搜索影片、剧集…</span><kbd>⌘K</kbd>
+    </button>
+    <button class="icon-btn ${state.run.active?'busy':''}" data-action="go-activity" aria-label="${state.run.active?'有运行进行中，查看活动':'查看活动'}">
+      ${icon('activity',20)}${state.run.active?'<span class="pulse-dot"></span>':''}
+    </button>
+    <div class="menu-wrap">
+      <button class="avatar" data-action="toggle-user-menu" aria-label="用户菜单" aria-expanded="${state.userMenu}">B</button>
+      ${state.userMenu ? `<div class="menu">
+        <div class="menu-label">单用户 · 管理员</div>
+        <button class="menu-item" data-action="go-config">${icon('settings',16)} 设置</button>
+        <button class="menu-item" data-action="go-activity">${icon('activity',16)} 运行与活动</button>
+        <div class="menu-sep"></div>
+        <button class="menu-item danger" data-action="logout">${icon('close',15)} 退出登录</button>
+      </div>` : ''}
+    </div>
+  </div></header>`;
+}
+function renderLogin(){
+  return `<div class="auth-page"><div class="auth-card">
+    <div class="auth-brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">MediaSpider</span></div>
+    <h1>登录</h1>
+    <p class="auth-sub">单用户 · 内网部署 · 媒体库整理</p>
+    <div class="auth-form">
+      <label class="field"><span>用户名</span><input class="input" id="login-user" value="admin" autocomplete="username"></label>
+      <label class="field"><span>密码</span><input class="input" id="login-pass" type="password" value="admin" autocomplete="current-password"></label>
+      <button class="btn btn-primary" data-action="do-login">登录</button>
+    </div>
+    <p class="auth-foot">首次使用？<button class="link-btn" data-action="show-setup">初始化管理员</button></p>
+    <p class="auth-foot">原型：点击登录即可进入，不会发送真实请求。</p>
+  </div></div>`;
+}
+function renderMobileNav(){
+  return `<nav class="mobile-nav" aria-label="移动端导航"><div class="mobile-nav-inner">
+    <button class="${state.route==='home'?'active':''}" data-action="go-home">${icon('home',20)}<span>首页</span></button>
+    <button data-action="open-search">${icon('search',20)}<span>搜索</span></button>
+    <button class="${state.route==='activity'?'active':''}" data-action="go-activity">${icon('activity',20)}<span>活动</span></button>
+    <button class="${state.route==='config'?'active':''}" data-action="go-config">${icon('settings',20)}<span>设置</span></button>
+  </div></nav>`;
+}
+function renderRoute(){
+  switch(state.route){
+    case 'library': return renderLibrary();
+    case 'review': return renderReview();
+    case 'item': return renderItem();
+    case 'activity': return renderActivity();
+    case 'config': return renderSettings();
+    default: return renderHome();
+  }
+}
+
+/* ── Render: home ────────────────────────────────────────────── */
+function renderHome(){
+  const recent = items.slice(0, 10);
+  const hasLibraries = libraries.length > 0;
+  return `<div class="page view-enter">
+    <section class="section">
+      <div class="section-head">
+        <div><p class="eyebrow">媒体库</p><h1 class="h1">我的媒体库</h1><p class="tiny" style="margin-top:4px">以媒体库为中心浏览与整理。所有数据均为原型示例。</p></div>
+        <button class="btn btn-outline" data-action="open-add-library">${icon('plus',16)} 添加媒体库</button>
+      </div>
+      ${hasLibraries ? `<div class="library-grid">${libraries.map(renderLibraryCard).join('')}</div>` : `<div class="empty"><span class="empty-icon">${icon('film',24)}</span><h3>还没有媒体库</h3><p>添加一个媒体库，开始整理你的影视文件。</p><button class="btn btn-primary btn-sm" data-action="open-add-library">${icon('plus',14)} 添加媒体库</button></div>`}
+    </section>
+    ${hasLibraries ? `${renderRow('最近入库', recent, '跨媒体库最近发现的条目', 'recent', 'open-search')}
+    ${libraries.map(lib => renderRow(`最近添加到 ${lib.name}`, itemsOf(lib.id).slice(0,8), `${fmt(itemsOf(lib.id).length)} 个示例条目 · 共 ${fmt(lib.count)} 个`, 'lib-'+lib.id, 'go-library', lib.id)).join('')}` : ''}
+  </div>`;
+}
+function renderLibraryCard(lib){
+  const cover = (lib.cover || []).map(itemOf).filter(Boolean).slice(0,4);
+  const cells = cover.length
+    ? cover.map(it => `<span class="collage-cell" style="--p1:${it.art[0]};--p2:${it.art[1]}"><span>${esc(firstChar(it.title))}</span></span>`).join('')
+    : `<span class="collage-cell collage-empty">${icon(lib.typeKey==='movie'?'film':lib.typeKey==='tv'?'tv':'sparkle',24)}</span>`.repeat(4);
+  return `<article class="library-card">
+    <button class="library-hit" data-action="go-library" data-lib="${lib.id}" aria-label="打开 ${esc(lib.name)}">
+      <div class="collage">${cells}</div>
+      <div class="library-shade"></div>
+      <div class="library-content">
+        <div class="library-name">${esc(lib.name)}</div>
+        <div class="library-meta">${esc(lib.type)} · ${fmt(lib.count)} 个条目</div>
+      </div>
+    </button>
+    ${libraryBadgeHtml(lib)}
+  </article>`;
+}
+function renderRow(title, list, subtitle, rowId, seeAction, seeLib){
+  return `<section class="row-section">
+    <div class="row-head">
+      <div><h2 class="h2">${esc(title)}</h2>${subtitle?`<p class="row-sub">${esc(subtitle)}</p>`:''}</div>
+      <button class="link-btn" data-action="${seeAction}" ${seeLib?`data-lib="${seeLib}"`:''}>查看全部 ${icon('chevronRight',14)}</button>
+    </div>
+    <div class="row-wrap">
+      <button class="row-arrow left" data-action="scroll-row" data-row="row-${rowId}" data-dir="-1" aria-label="向左滚动">${icon('chevronRight',18)}</button>
+      <div class="row-scroller" id="row-${rowId}">
+        ${list.length ? list.map(item => renderPosterCard(item)).join('') : `<div class="row-empty">还没有条目。运行一次扫描后，这里会出现最近入库的内容。</div>`}
+      </div>
+      <button class="row-arrow right" data-action="scroll-row" data-row="row-${rowId}" data-dir="1" aria-label="向右滚动">${icon('chevronRight',18)}</button>
+    </div>
+  </section>`;
+}
+function renderPosterCard(item){
+  const showBadge = ['needs_review','planned','failed','missing','rejected'].includes(item.status);
+  return `<article class="poster-card ${state.cardMenu===item.id?'menu-open':''}">
+    <button class="poster-main" data-action="${state.selectionMode?'toggle-item-select':'go-item'}" data-id="${item.id}" aria-label="${esc(item.title)}，${item.year}，${statusMeta[item.status]?.label || item.status}">
+      ${posterArt(item)}
+      <div class="poster-meta"><div class="poster-title">${esc(item.title)}</div><div class="poster-sub">${esc(itemSub(item))}</div></div>
+    </button>
+    ${state.selectionMode ? `<input class="select-check" type="checkbox" data-check="item" data-id="${item.id}" ${state.selected.has(item.id)?'checked':''} aria-label="选择 ${esc(item.title)}">` : (showBadge ? `<span class="poster-badge badge tone-${statusMeta[item.status].tone}">${statusMeta[item.status].tone==='amber'?icon('alert',10):statusMeta[item.status].tone==='red'?icon('x',10):icon('arrowDown',10)}${statusMeta[item.status].label}</span>` : '')}
+    <button class="menu-btn" data-action="open-card-menu" data-id="${item.id}" aria-label="更多操作：${esc(item.title)}">${icon('more',18)}</button>
+    ${state.cardMenu===item.id ? renderCardMenu(item) : ''}
+  </article>`;
+}
+function renderCardMenu(item){
+  const pending = pendingOps(item).length > 0;
+  return `<div class="card-menu" role="menu">
+    <button class="menu-item" data-action="go-item" data-id="${item.id}">${icon('eye',15)} 查看详情</button>
+    <button class="menu-item" data-action="rescan-item" data-id="${item.id}">${icon('refresh',15)} 重新刮削</button>
+    <button class="menu-item" data-action="open-rename" data-id="${item.id}">${icon('scissors',15)} 重命名</button>
+    ${pending ? `<button class="menu-item" data-action="apply-item" data-id="${item.id}">${icon('arrowDown',15)} 应用此条目</button>` : ''}
+    <div class="menu-sep"></div>
+    <button class="menu-item ${item.status==='ignored'?'':'danger'}" data-action="toggle-ignore" data-id="${item.id}">${item.status==='ignored'?icon('refresh',15):icon('x',15)} ${item.status==='ignored'?'恢复条目':'忽略条目'}</button>
+  </div>`;
+}
+
+/* ── Render: library ─────────────────────────────────────────── */
+function renderLibrary(){
+  const lib = libraryOf(state.libraryId);
+  if (!lib) return renderHome();
+  if (state.tab === 'review') return renderReview();
+  return `<div class="page view-enter">
+    <button class="back-link" data-action="go-home">${icon('arrowLeft',16)} 首页</button>
+    <header class="library-header">
+      <div class="library-title-row">
+        <div>
+          <h1>${esc(lib.name)}</h1>
+          <div class="meta-line"><span class="chip">${esc(lib.type)}</span><span>${esc(lib.endpoint)}</span></div>
+          <div class="meta-line stats"><span>${fmt(lib.count)} 个条目</span><span>·</span><span>${reviewCountOf(lib.id)} 待审核</span><span>·</span><span>上次整理 ${esc(lib.lastRun)}</span></div>
+        </div>
+        <div class="header-actions">
+          ${renderRunButton(lib)}
+          <div class="menu-wrap">
+            <button class="icon-btn" data-action="toggle-lib-menu" aria-label="媒体库操作" aria-expanded="${state.libMenu}">${icon('more',20)}</button>
+            ${state.libMenu ? `<div class="menu">
+              <button class="menu-item" data-action="edit-library">${icon('edit',15)} 编辑媒体库</button>
+              <button class="menu-item" data-action="test-library">${icon('link',15)} 测试连接</button>
+              <div class="menu-sep"></div>
+              <button class="menu-item danger" data-action="delete-library">${icon('trash',15)} 删除媒体库</button>
+            </div>` : ''}
+          </div>
+        </div>
+      </div>
+      ${state.run.active && state.run.libId === lib.id ? renderRunStrip() : ''}
+    </header>
+    <div class="tabs" role="tablist">
+      <button class="tab ${state.tab==='browse'?'active':''}" data-action="tab-browse">浏览</button>
+      <button class="tab ${state.tab==='review'?'active':''}" data-action="tab-review">待审核 ${reviewCountOf(lib.id)?`<span class="tab-count">${reviewCountOf(lib.id)}</span>`:''}</button>
+      <button class="tab ${state.tab==='history'?'active':''}" data-action="tab-history">整理记录</button>
+    </div>
+    ${state.tab==='history' ? renderHistory() : renderBrowse()}
+  </div>`;
+}
+function renderRunButton(lib){
+  if (state.run.active && state.run.libId === lib.id) return `<button class="btn btn-primary" data-action="go-activity"><span class="spinner"></span> 运行中…</button>`;
+  const isAuto = lib.policy === 'auto';
+  return `<div class="menu-wrap"><div class="split-btn">
+    <button class="btn btn-primary" data-action="run-library" data-lib="${lib.id}" data-mode="${isAuto?'auto':'review'}">${icon('play',15)} ${isAuto?'自动运行':'审核运行'}</button>
+    <button class="btn btn-primary caret" data-action="toggle-run-menu" aria-label="选择运行模式" aria-expanded="${state.runMenu}">${icon('chevronDown',14)}</button>
+  </div>
+  ${state.runMenu ? `<div class="menu">
+    <button class="menu-item" data-action="run-library" data-lib="${lib.id}" data-mode="review">${icon('eye',15)} 审核运行</button>
+    <button class="menu-item" data-action="run-library" data-lib="${lib.id}" data-mode="auto" ${lib.policy!=='auto'?'disabled style="opacity:.45"':''}>${icon('sparkle',15)} 自动运行 ${lib.policy!=='auto'?'（需自动策略）':''}</button>
+  </div>` : ''}</div>`;
+}
+function renderRunStrip(){
+  const pct = Math.min(100, Math.round(state.run.done / state.run.total * 100));
+  return `<div class="run-strip">
+    <span class="spinner"></span><span>${stageLabel(state.run.stage)} ${pct}%</span>
+    <div class="progress"><div class="progress-bar" style="width:${pct}%"></div></div>
+    <button class="link-btn" data-action="go-activity">查看详情</button>
+    <button class="link-btn" data-action="cancel-run">取消</button>
+  </div>`;
+}
+function stageLabel(s){
+  return {queued:'排队',scan:'扫描',parse:'解析',scrape:'刮削',plan:'生成计划',done:'完成'}[s] || s;
+}
+function renderBrowse(){
+  return `<div class="toolbar">
+    <div class="toolbar-row">
+      <label class="search-box">${icon('search',15)}<input id="library-search" data-input="library-search" value="${esc(state.q)}" placeholder="搜索本库标题、文件名…" aria-label="搜索本库"></label>
+      <select class="select" data-change="sort" aria-label="排序">
+        <option value="recent" ${state.sort==='recent'?'selected':''}>最近更新</option>
+        <option value="title" ${state.sort==='title'?'selected':''}>标题 A–Z</option>
+        <option value="year" ${state.sort==='year'?'selected':''}>年份新→旧</option>
+        <option value="confidence" ${state.sort==='confidence'?'selected':''}>置信度低→高</option>
+      </select>
+      <div class="view-toggle" role="group" aria-label="视图">
+        <button class="${state.view==='grid'?'active':''}" data-action="set-view" data-view="grid" aria-label="海报视图">${icon('grid',16)}</button>
+        <button class="${state.view==='list'?'active':''}" data-action="set-view" data-view="list" aria-label="列表视图">${icon('list',16)}</button>
+      </div>
+      <button class="btn btn-outline btn-sm" data-action="toggle-select">${state.selectionMode?'完成选择':'选择'}</button>
+    </div>
+    <div class="filter-chips" role="group" aria-label="状态筛选">
+      ${[['all','全部'],['needs_review','待审核'],['planned','待应用'],['failed','失败'],['missing','源缺失'],['applied','已整理'],['ignored','已忽略']].map(([k,l])=>`<button class="${state.filter===k?'active':''}" data-action="filter-status" data-status="${k}">${l}</button>`).join('')}
+    </div>
+  </div>
+  <div id="grid-region">${renderGrid()}</div>
+  ${state.selectionMode ? renderSelectionBar() : ''}`;
+
+}
+function filteredItems(){
+  let list = itemsOf(state.libraryId);
+  if (state.filter !== 'all') list = list.filter(i => i.status === state.filter);
+  if (state.q.trim()) {
+    const q = state.q.trim().toLowerCase();
+    list = list.filter(i => [i.title,i.original,i.source].some(s => (s||'').toLowerCase().includes(q)));
+  }
+  if (state.sort === 'title') list = [...list].sort((a,b) => a.title.localeCompare(b.title,'zh-CN'));
+  if (state.sort === 'year') list = [...list].sort((a,b) => b.year - a.year);
+  if (state.sort === 'confidence') list = [...list].sort((a,b) => a.confidence - b.confidence);
+  return list;
+}
+function renderGrid(){
+  const list = filteredItems();
+  if (!list.length) return `<div class="empty"><span class="empty-icon">${icon('search',24)}</span><h3>没有匹配的条目</h3><p>换一个关键词或清除筛选，看看这个库里的其他内容。</p><button class="btn btn-outline btn-sm" data-action="clear-filters">清除筛选</button></div>`;
+  if (state.view === 'list') return renderTable(list);
+  return `<div class="poster-grid">${list.map(item => renderPosterCard(item)).join('')}</div>`;
+}
+function updateGrid(){
+  const region = document.getElementById('grid-region');
+  if (region) region.innerHTML = renderGrid();
+}
+function renderTable(list){
+  return `<div class="table-wrap"><table>
+    <thead><tr><th>标题</th><th>年份 / 季集</th><th>状态</th><th>置信度</th><th>来源</th><th></th></tr></thead>
+    <tbody>${list.map(item => `<tr data-action="${state.selectionMode?'toggle-item-select':'go-item'}" data-id="${item.id}" tabindex="0">
+      <td><div style="display:flex;gap:9px;align-items:center;min-width:0"><span class="mini-thumb" style="--p1:${item.art[0]};--p2:${item.art[1]}"></span><span style="min-width:0"><span class="td-title">${esc(item.title)}</span><span class="td-sub" style="display:block">${esc(item.original)}</span></span></div></td>
+      <td class="mono">${esc(itemSub(item))}</td>
+      <td>${badge(item.status)}</td>
+      <td><span class="confidence ${confidenceClass(item.confidence)}">${item.confidence}</span></td>
+      <td class="mono" style="font-size:10.5px;color:var(--text-3);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(item.source)}</td>
+      <td><button class="btn btn-ghost btn-sm" data-action="go-item" data-id="${item.id}">查看</button></td>
+    </tr>`).join('')}</tbody>
+  </table></div>
+  <div class="mobile-list">${list.map(item => `<article class="panel" style="padding:10px;display:flex;gap:10px;align-items:center" data-action="${state.selectionMode?'toggle-item-select':'go-item'}" data-id="${item.id}">
+    <span class="mini-thumb" style="--p1:${item.art[0]};--p2:${item.art[1]}"></span>
+    <span style="min-width:0;flex:1"><span class="td-title" style="display:block">${esc(item.title)}</span><span class="td-sub" style="display:block">${esc(itemSub(item))} · ${esc(item.original)}</span></span>
+    ${badge(item.status)}
+  </article>`).join('')}</div>`;
+}
+function renderSelectionBar(){
+  const n = state.selected.size;
+  const pending = [...state.selected].map(itemOf).filter(i => i && pendingOps(i).length).length;
+  return `<div class="review-bar" id="selection-bar">
+    <div class="review-bar-stats"><strong>已选 ${n} 项</strong>${pending?`<span>· ${pending} 项有待应用操作</span>`:''}<span>· 可单独或批量扫描</span></div>
+    <div class="grow"></div>
+    <button class="btn btn-ghost btn-sm" data-action="clear-selection">清除选择</button>
+    <button class="btn btn-outline btn-sm" data-action="rescan-selected" title="重新扫描并刮削选中的单部/多部影视剧">${icon('refresh',14)} 扫描所选</button>
+    ${pending?`<button class="btn btn-outline btn-sm" data-action="bulk-apply">应用所选</button>`:''}
+    <button class="btn btn-outline btn-sm" data-action="bulk-ignore">忽略所选</button>
+  </div>`;
+}
+
+/* ── Render: history ─────────────────────────────────────────── */
+function renderHistory(){
+  if (!state.changesets.length) return `<div class="empty"><span class="empty-icon">${icon('clock',24)}</span><h3>还没有整理记录</h3><p>运行一次扫描后，这里会显示变更历史。</p></div>`;
+  return `<div class="panel" style="padding:6px">
+    ${state.changesets.map(cs => `<button class="run-card" style="width:100%;text-align:left" data-action="open-changeset" data-id="${cs.id}">
+      <span style="width:8px;height:8px;border-radius:50%;background:${cs.status==='applied'?'var(--green)':cs.status==='planned'?'var(--blue)':cs.status==='undone'?'var(--text-3)':'var(--amber)'};flex:none"></span>
+      <span class="run-card-main"><span class="run-card-title">${esc(cs.time)} · ${esc(cs.mode)}运行</span><span class="run-card-sub">${cs.stats.items} 个条目 · ${cs.stats.ops} 个操作${cs.applied?` · ${esc(cs.applied)} 应用`:''}</span></span>
+      ${badge(cs.status==='applied'?'applied_cs':cs.status)}
+      ${icon('chevronRight',16)}
+    </button>`).join('')}
+  </div>`;
+}
+
+/* ── Render: item detail ─────────────────────────────────────── */
+function renderItem(){
+  const item = itemOf(state.itemId) || items[0];
+  const lib = libraryOf(item.lib) || {id:'movies', name:'电影库'};
+  const pending = pendingOps(item).length > 0;
+  return `<div class="page view-enter">
+    <button class="back-link" data-action="go-library" data-lib="${lib.id}">${icon('arrowLeft',16)} ${esc(lib.name)}</button>
+    <section class="item-hero" style="--p1:${item.art[0]};--p2:${item.art[1]}">
+      <div class="hero-backdrop"></div>
+      <div class="hero-inner">
+        <div class="hero-poster">${posterArt(item)}</div>
+        <div class="hero-info">
+          <div class="hero-kicker">${kindLabel(item)} · ${esc(lib.name)}</div>
+          <h1 class="hero-title">${esc(item.title)}</h1>
+          <div class="hero-original">${esc(item.original)} · ${item.year}${item.kind==='episode'?` · S${pad(item.season)}E${pad(item.episode)}`:''}</div>
+          <div class="hero-badges">
+            ${badge(item.status)}
+            <span class="chip">${icon('sparkle',12)} 置信度 <span class="mono" style="color:var(--text)">${item.confidence}</span></span>
+            <span class="chip">★ ${item.rating}</span>
+            <span class="chip">${item.runtime} 分钟</span>
+            <span class="chip">${esc(item.genres)}</span>
+          </div>
+          <p class="hero-overview">${esc(item.overview)}</p>
+          <div class="hero-actions">
+            <button class="btn btn-primary" data-action="rescan-item" data-id="${item.id}">${icon('refresh',16)} 重新刮削</button>
+            <button class="btn btn-outline" data-action="open-rename" data-id="${item.id}">${icon('scissors',16)} 重命名</button>
+            <button class="btn btn-outline" data-action="open-match" data-id="${item.id}">${icon('search',16)} 手动匹配</button>
+            ${pending?`<button class="btn btn-outline" data-action="apply-item" data-id="${item.id}">${icon('arrowDown',16)} 应用此条目</button>`:''}
+            ${item.status==='applied'?`<button class="btn btn-danger-outline" data-action="undo-item" data-id="${item.id}">${icon('refresh',16)} 撤销</button>`:''}
+            <button class="btn btn-ghost" data-action="open-emby">${icon('external',16)} 在 Emby 中打开</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div class="tabs" role="tablist">
+      ${itemTab('overview','概览')}${itemTab('candidates','匹配候选',3)}${itemTab('files','文件',5)}${itemTab('preview','预览')}${itemTab('history','整理记录',opsFor(item).length)}
+    </div>
+    ${renderItemTab(item)}
+  </div>`;
+}
+function itemTab(key,label,count){
+  return `<button class="tab ${state.itemTab===key?'active':''}" data-action="item-tab" data-tab="${key}">${label}${count?`<span class="tab-count">${count}</span>`:''}</button>`;
+}
+function renderItemTab(item){
+  switch(state.itemTab){
+    case 'candidates': return renderCandidates(item);
+    case 'files': return renderFiles(item);
+    case 'preview': return renderPreview(item);
+    case 'history': return renderItemHistory(item);
+    default: return renderOverview(item);
+  }
+}
+function renderOverview(item){
+  return `<div class="detail-grid">
+    <section class="panel"><div class="panel-head"><h2 class="h3">解析结果</h2><button class="link-btn" data-action="copy-text" data-copy="${esc(item.source)}">${icon('copy',14)} 复制路径</button></div>
+      <dl class="kv">
+        <dt>原始文件名</dt><dd class="mono" style="font-size:11px">${esc(item.source.split('/').pop())}</dd>
+        <dt>解析标题</dt><dd>${esc(item.title)}</dd>
+        <dt>原名</dt><dd>${esc(item.original)}</dd>
+        <dt>年份</dt><dd class="mono">${item.year}</dd>
+        <dt>季 / 集</dt><dd class="mono">${item.kind==='episode'?`S${pad(item.season)}E${pad(item.episode)}`:'—'}</dd>
+        <dt>布局</dt><dd>${item.kind==='episode'?'季结构':'电影目录'}</dd>
+        <dt>解析警告</dt><dd>${item.status==='failed'?'<span style="color:#ff9b9b">年份与候选不匹配，建议人工确认</span>':'无'}</dd>
+      </dl>
+    </section>
+    <section class="panel"><div class="panel-head"><h2 class="h3">匹配结果</h2>${badge(item.status)}</div>
+      <dl class="kv">
+        <dt>Provider</dt><dd>${esc(item.provider)}</dd>
+        <dt>Provider ID</dt><dd class="mono">${esc(item.providerId)}</dd>
+        <dt>匹配标题</dt><dd>${esc(item.matchedTitle || item.title)}</dd>
+        <dt>标题相似度</dt><dd class="mono">${Math.min(99,item.confidence+2)}%</dd>
+        <dt>年份匹配</dt><dd>${item.confidence>60?'一致':'存疑'}</dd>
+        <dt>类型匹配</dt><dd>${kindLabel(item)}</dd>
+        <dt>置信度</dt><dd><span class="confidence ${confidenceClass(item.confidence)}">${item.confidence}</span> · ${confidenceLabel(item.confidence, libraryOf(item.lib))}</dd>
+      </dl>
+    </section>
+  </div>
+  <section class="panel" style="margin-top:14px"><div class="panel-head"><h2 class="h3">文件</h2><span class="tiny">${item.status==='applied'?'元数据已写入':'元数据待应用'}</span></div>${renderFilesTable(item)}</section>`;
+}
+function renderCandidates(item){
+  const list = matchCandidates(item);
+  return `<div class="candidate-list">${list.map((c,i) => `<article class="candidate ${i===0?'selected':''}">
+    <div class="candidate-poster" style="--p1:${item.art[0]};--p2:${item.art[1]}"><span>${esc(firstChar(c.title))}</span></div>
+    <div class="candidate-main">
+      <div class="candidate-title">${esc(c.title)}</div>
+      <div class="candidate-sub">${esc(c.original)} · ${c.year} · ${esc(c.provider)} · #${esc(c.id)}</div>
+      <div class="feature-bars">
+        ${Object.entries(c.features).map(([k,v])=>`<div class="feature">${esc(k)} ${v}<div class="feature-bar"><span style="width:${v}%"></span></div></div>`).join('')}
+      </div>
+    </div>
+    <div class="candidate-side"><span class="confidence ${confidenceClass(c.score)}">${c.score}</span><button class="btn btn-sm ${i===0?'btn-outline':'btn-primary'}" data-action="choose-candidate" data-id="${item.id}" data-index="${i}">${i===0?'当前匹配':'设为匹配'}</button></div>
+  </article>`).join('')}</div>
+  <p class="tiny" style="margin-top:10px">候选分数由标题、年份、类型、季集与热度加权得出。原型中为模拟数据。</p>`;
+}
+function matchCandidates(item){
+  return [
+    {id:item.providerId, title:item.matchedTitle || item.title, original:item.original, year:item.year, provider:item.provider, score:item.confidence, features:{'标题':96,'年份':100,'类型':100,'季集':item.kind==='episode'?92:100,'热度':78}},
+    {id:'alt-1', title:item.title+'（同名作品）', original:'Alternate Match', year:item.year-1, provider:'Bangumi', score:Math.max(40,item.confidence-18), features:{'标题':81,'年份':55,'类型':100,'季集':64,'热度':62}},
+    {id:'alt-2', title:item.original, original:item.title, year:item.year, provider:'TMDB', score:Math.max(35,item.confidence-25), features:{'标题':72,'年份':100,'类型':80,'季集':48,'热度':70}}
+  ];
+}
+function renderFiles(item){
+  return `<section class="panel"><div class="panel-head"><h2 class="h3">媒体文件</h2><span class="tiny">视频、字幕与生成文件</span></div>${renderFilesTable(item)}</section>`;
+}
+function renderFilesTable(item){
+  const base = baseName(item);
+  const dir = targetDir(item);
+  const files = [
+    ['视频','video',item.source,'—','源文件'],
+    ['字幕','subtitle',item.source.replace(/\.mkv$/,'.chs.ass'),'1.2 MB','伴随文件'],
+    ['NFO','nfo',`${dir}/${item.kind==='episode'?'episode':'movie'}.nfo`,'4.1 KB',item.status==='applied'?'已生成':'待生成'],
+    ['海报','poster',`${dir}/poster.jpg`,'820 KB',item.status==='applied'?'已写入':'待写入'],
+    ['STRM','strm',`${dir}/${base}.strm`,'86 B',item.status==='applied'?'已生成':'待生成']
+  ];
+  return `<div class="table-wrap"><table><thead><tr><th>角色</th><th>路径</th><th>大小</th><th>来源</th></tr></thead><tbody>
+    ${files.map(([label,role,path,size,source]) => `<tr><td><span class="chip">${label}</span></td><td class="mono" style="font-size:10.5px;overflow-wrap:anywhere">${esc(path)}</td><td class="mono">${size}</td><td class="tiny">${esc(source)}</td></tr>`).join('')}
+  </tbody></table></div>
+  <div class="mobile-list">${files.map(([label,role,path,size,source]) => `<article class="panel" style="padding:10px;display:flex;gap:10px;align-items:flex-start"><span class="chip">${label}</span><span class="mono" style="font-size:10px;min-width:0;overflow-wrap:anywhere;flex:1">${esc(path)}</span><span class="tiny">${size}</span></article>`).join('')}</div>`;
+}
+function renderPreview(item){
+  const dir = targetDir(item);
+  const base = baseName(item);
+  const content = {
+    rename:`# 重命名预览\n\n源路径\n${item.source}\n\n目标路径\n${dir}/${base}.mkv\n\n# 冲突策略：不覆盖；同名时追加 (1)\n# 预检：目标目录可写，源文件存在`,
+    nfo:`<?xml version="1.0" encoding="utf-8"?>\n<movie>\n  <title>${esc(item.title)}</title>\n  <originaltitle>${esc(item.original)}</originaltitle>\n  <year>${item.year}</year>\n  <plot>${esc(item.overview)}</plot>\n  <uniqueid type="tmdb" default="true">${esc(item.providerId)}</uniqueid>\n  <genre>${esc(item.genres.split(' / ')[0])}</genre>\n</movie>`,
+    strm:`http://mediaspider.local/api/stream/ms_${item.id}_9f2c1a\n\n# 固定重定向地址；播放时由服务端 302 到当前 OpenList 播放地址`
+  }[state.previewTab];
+  return `<section class="panel"><div class="panel-head"><h2 class="h3">预览</h2><span class="tiny">只读 · 由后端生成</span></div>
+    <div class="prev-tabs" role="tablist">
+      ${['rename','nfo','strm'].map(k=>`<button class="${state.previewTab===k?'active':''}" data-action="preview-tab" data-tab="${k}">${k==='rename'?'重命名':k==='nfo'?'NFO':'STRM'}</button>`).join('')}
+    </div>
+    <pre class="code">${esc(content)}</pre>
+    <div class="form-actions"><button class="btn btn-outline btn-sm" data-action="copy-text" data-copy="${esc(content)}">${icon('copy',14)} 复制内容</button></div>
+  </section>`;
+}
+function renderItemHistory(item){
+  const ops = opsFor(item);
+  return `<section class="panel"><div class="panel-head"><h2 class="h3">整理记录</h2><span class="tiny">该条目的操作历史</span></div>
+    <div class="op-list">${ops.map(op => `<div class="op ${op.status==='pending'?'':'selected'}">
+      <span class="check" aria-hidden="true">${op.status==='applied'?icon('check',15):icon('clock',15)}</span>
+      <div><div class="op-head"><span class="op-kind">${esc(op.label)}</span><span class="confidence">${op.confidence}</span>${badge(op.status)}</div>
+      <div class="op-path"><span>${esc(op.from)}</span><span>→</span><span>${esc(op.to)}</span></div>
+      <div class="op-reason">${op.status==='applied'?'已由 MediaSpider 应用，可撤销。':'等待审核或应用。'}</div></div>
+    </div>`).join('')}</div>
+    ${item.status==='applied'?`<div class="form-actions"><button class="btn btn-danger-outline btn-sm" data-action="undo-item" data-id="${item.id}">撤销该条目</button></div>`:''}
+  </section>`;
+}
+
+/* ── Render: review workbench ────────────────────────────────── */
+function renderReview(){
+  const lib = libraryOf(state.libraryId);
+  if (!lib) return renderHome();
+  seedReviewSelection();
+  const list = reviewItemsOf(state.libraryId);
+  if (!list.length) return `<div class="page view-enter">
+    <button class="back-link" data-action="go-library" data-lib="${lib.id}">${icon('arrowLeft',16)} ${esc(lib.name)}</button>
+    ${state.lastApply ? `<div class="apply-banner"><span>${icon('check',16)} 最近一次应用已完成。</span><button class="link-btn" data-action="undo-apply">撤销本次应用</button></div>` : ''}
+    <div class="empty"><span class="empty-icon">${icon('check',24)}</span><h3>没有待审核项</h3><p>这个媒体库的所有条目都已处理。</p><div class="form-actions"><button class="btn btn-primary btn-sm" data-action="go-library" data-lib="${lib.id}">返回浏览</button></div></div>
+  </div>`;
+  const active = list.find(i => i.id === state.activeReviewId) || list[0];
+  state.activeReviewId = active.id;
+  return `<div class="page view-enter">
+    <button class="back-link" data-action="go-library" data-lib="${lib.id}">${icon('arrowLeft',16)} ${esc(lib.name)}</button>
+    <div class="section-head">
+      <div><p class="eyebrow">审核队列</p><h1 class="h1">待审核 · ${esc(lib.name)}</h1><p class="tiny">批次 2026-12-08 14:30 · 审核运行 · 目标路径可编辑</p></div>
+      <div class="review-head-actions"><button class="btn btn-outline btn-sm" data-action="select-all-review">全选本页</button><button class="btn btn-primary btn-sm" data-action="apply-review">应用选中操作</button></div>
+    </div>
+    ${state.lastApply ? `<div class="apply-banner"><span>${icon('check',16)} 最近一次应用已完成。</span><button class="link-btn" data-action="undo-apply">撤销本次应用</button></div>` : ''}
+    <div class="review-grid">
+      <aside class="review-list" aria-label="待审核条目">${list.map(renderReviewItem).join('')}</aside>
+      <section class="review-detail">${renderReviewDetail(active)}</section>
+    </div>
+    <div class="review-bar">
+      <div class="review-bar-stats"><strong>${state.selectedReview.size} 个条目</strong><span>· ${selectedOpsCount()} 个操作</span><span>· 1 个预检警告</span></div>
+      <div class="grow"></div>
+      <button class="btn btn-ghost btn-sm" data-action="clear-review">清除选择</button>
+      <button class="btn btn-primary btn-sm" data-action="apply-review">应用选中操作</button>
+    </div>
+  </div>`;
+}
+function renderReviewItem(item){
+  const selected = state.selectedReview.has(item.id);
+  return `<article class="review-item ${state.activeReviewId===item.id?'active':''}" data-action="activate-review" data-id="${item.id}" tabindex="0">
+    <label class="check"><input type="checkbox" data-check="review" data-id="${item.id}" ${selected?'checked':''} aria-label="选择 ${esc(item.title)}"></label>
+    <span class="mini-poster" style="--p1:${item.art[0]};--p2:${item.art[1]}"><span>${esc(firstChar(item.title))}</span></span>
+    <div style="min-width:0"><div class="review-item-title">${esc(item.title)}</div><div class="review-item-sub">置信度 ${item.confidence} · ${pendingOps(item).length} 个操作</div></div>
+    ${badge(item.status)}
+  </article>`;
+}
+function renderReviewDetail(item){
+  const ops = opsFor(item);
+  return `<div class="review-detail-head">
+    <span class="mini-poster" style="--p1:${item.art[0]};--p2:${item.art[1]}"><span>${esc(firstChar(item.title))}</span></span>
+    <div style="min-width:0;flex:1"><div class="review-detail-title">${esc(item.title)}</div><div class="review-detail-sub">${esc(item.source)}</div>
+    <div class="review-detail-sub">解析：${esc(item.title)} · ${item.year} · ${kindLabel(item)} ｜ 匹配：${esc(item.provider)} #${esc(item.providerId)} · ${item.confidence}</div></div>
+    ${badge(item.status)}
+  </div>
+  <div class="op-list">${ops.map(op => {
+    const selected = state.opSelection[item.id]?.has(op.id);
+    const editable = op.status === 'pending';
+    return `<div class="op ${selected?'selected':''}">
+      <label class="check"><input type="checkbox" data-check="op" data-item="${item.id}" data-op="${op.id}" ${selected?'checked':''} ${editable?'':'disabled'} aria-label="选择操作 ${esc(op.label)}"></label>
+      <div style="min-width:0">
+        <div class="op-head"><span class="op-kind">${esc(op.label)}</span><span class="confidence">${op.confidence}</span>${badge(op.status)}</div>
+        <div class="op-path"><span>${esc(op.from)}</span><span>→</span><input class="path-input" data-input="op-path" data-item="${item.id}" data-op="${op.id}" value="${esc(op.to)}" ${editable?'':'disabled'} aria-label="${esc(op.label)}目标路径"></div>
+        <div class="op-reason">${esc(item.matchedTitle || item.title)} · ${item.year} · 标题相似度 ${Math.min(99,item.confidence+2)}% · 类型一致</div>
+      </div>
+    </div>`;
+  }).join('')}</div>
+  <div class="preflight">${icon('alert',14)} 预检：目标目录可写；1 个目标路径与现有文件同名，应用时将追加 (1)。</div>
+  <p class="tiny" style="margin-top:10px">当前批次为 planned 状态，目标路径与勾选可编辑；应用后不可再改，只能撤销。</p>`;
+}
+
+/* ── Render: activity ────────────────────────────────────────── */
+function renderActivity(){
+  const run = state.run;
+  const hasRun = run.status !== 'idle';
+  const lib = (run.libId ? libraryOf(run.libId) : libraryOf('movies')) || {id:'movies', name:'媒体库'};
+  const pct = Math.min(100, Math.round(run.done / run.total * 100));
+  const stages = ['scan','parse','scrape','plan','done'];
+  const stageIndex = stages.indexOf(run.stage);
+  const effectiveStatus = run.status === 'idle' ? 'completed' : run.status;
+  const logs = run.logs.length ? run.logs : defaultLogs();
+  return `<div class="page view-enter">
+    <div class="section-head"><div><p class="eyebrow">活动</p><h1 class="h1">运行与活动</h1><p class="tiny">运行进度通过 SSE 推送；应用与撤销通过轮询更新。</p></div><button class="btn btn-outline btn-sm" data-action="go-library" data-lib="${lib.id}">返回 ${esc(lib.name)}</button></div>
+    <div class="run-grid">
+      <section class="panel">
+        <div class="panel-head"><div><h2 class="h3">${hasRun ? `${esc(lib.name)} · ${run.mode==='auto'?'自动运行':'审核运行'}` : '今天的运行'}</h2><p class="tiny">${hasRun ? (run.active ? '正在运行 · 手动触发' : `已${run.status==='completed'?'完成':run.status==='cancelled'?'取消':'失败'}`) : '示例运行记录'}</p></div>${badge(hasRun ? (run.active?'running':run.status==='completed'?'completed':run.status==='cancelled'?'cancelled':'failed') : 'completed')}</div>
+        <div class="stage-stepper">${stages.map((s,i)=>{
+          const cls = run.active ? (i < stageIndex ? 'done' : i === stageIndex ? 'active' : '') : (effectiveStatus==='completed' ? 'done' : (i===stageIndex?'fail':''));
+          return `<div class="stage ${cls}"><span class="stage-dot">${cls==='done'?icon('check',12):i+1}</span><span class="stage-label">${stageLabel(s)}</span></div>`;
+        }).join('')}</div>
+        <div style="display:flex;align-items:center;gap:10px;margin:12px 0 14px"><div class="progress"><div class="progress-bar" style="width:${run.active?pct:(effectiveStatus==='completed'?100:46)}%"></div></div><span class="mono tiny">${run.active?pct+'%':effectiveStatus==='completed'?'100%':'—'}</span></div>
+        <div class="run-stats">
+          <div class="stat"><div class="stat-value">1,284</div><div class="stat-label">扫描条目</div></div>
+          <div class="stat"><div class="stat-value">1,190</div><div class="stat-label">视频文件</div></div>
+          <div class="stat"><div class="stat-value">3,402</div><div class="stat-label">生成操作</div></div>
+          <div class="stat"><div class="stat-value">3,180</div><div class="stat-label">自动应用</div></div>
+          <div class="stat"><div class="stat-value">222</div><div class="stat-label">待审核</div></div>
+        </div>
+        <div class="form-actions">
+          ${run.active?`<button class="btn btn-danger-outline btn-sm" data-action="cancel-run">取消运行</button>`:''}
+          ${!run.active && run.status==='failed'?`<button class="btn btn-primary btn-sm" data-action="retry-run">重试运行</button>`:''}
+          <button class="btn btn-outline btn-sm" data-action="go-review" data-lib="${lib.id}">查看待审核</button>
+        </div>
+      </section>
+      <aside class="panel">
+        <div class="panel-head"><h2 class="h3">最近运行</h2><span class="tiny">最近 10 条</span></div>
+        <div class="run-list">
+          ${run.active?`<button class="run-card" data-action="go-activity"><span class="spinner"></span><span class="run-card-main"><span class="run-card-title">${esc(lib.name)} · 运行中</span><span class="run-card-sub">${stageLabel(run.stage)} ${pct}% · ${run.mode==='auto'?'自动':'审核'}</span></span>${badge('running')}</button>`:''}
+          ${[{t:'今天 14:30',l:'电影库',s:'completed',m:'自动',d:'64 条目 · 151 操作'},{t:'昨天 22:10',l:'电视剧库',s:'failed',m:'审核',d:'Provider 限流，3 个条目待审'},{t:'12-06 09:20',l:'动漫库',s:'completed',m:'自动',d:'31 条目 · 77 操作'},{t:'12-05 18:44',l:'电影库',s:'cancelled',m:'审核',d:'手动取消'}].map(r=>`<button class="run-card" data-action="run-detail-demo"><span class="dot" style="color:${r.s==='completed'?'var(--green)':r.s==='failed'?'var(--red)':'var(--text-3)'}"></span><span class="run-card-main"><span class="run-card-title">${r.t} · ${r.l}</span><span class="run-card-sub">${r.m}运行 · ${r.d}</span></span>${badge(r.s)}</button>`).join('')}
+        </div>
+      </aside>
+    </div>
+    <section class="panel" style="margin-top:14px">
+      <div class="panel-head"><h2 class="h3">实时日志</h2><span class="tiny">SSE · 自动滚动</span></div>
+      <div class="log" id="log-stream">${logs.map(renderLogLine).join('')}</div>
+    </section>
+  </div>`;
+}
+function defaultLogs(){
+  return [
+    {t:'14:32:11',l:'info',m:'scan 1,284 files'},
+    {t:'14:32:24',l:'info',m:'parse 640/1,284'},
+    {t:'14:33:02',l:'warn',m:'provider rate limited, retrying in 2s'},
+    {t:'14:33:18',l:'ok',m:'scrape 1,190/1,190 · 3,402 operations planned'},
+    {t:'14:33:21',l:'info',m:'changeset cs-1042 · policy=review_all'},
+    {t:'14:33:22',l:'ok',m:'run completed · 222 items need review'}
+  ];
+}
+function renderLogLine(l){
+  return `<div class="log-line"><span class="log-time">${esc(l.t)}</span><span class="log-level ${l.l}">${l.l.toUpperCase()}</span><span class="log-msg">${esc(l.m)}</span></div>`;
+}
+
+/* ── Render: settings ────────────────────────────────────────── */
+function renderSettings(){
+  return `<div class="page view-enter">
+    <div class="section-head"><div><p class="eyebrow">设置</p><h1 class="h1">设置</h1><p class="tiny">单用户 · 内网部署 · 密钥只显示“已配置”，不回显明文。</p></div></div>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="设置分区">
+        ${[['endpoints','端点'],['providers','Provider'],['templates','命名模板'],['emby','Emby / Jellyfin'],['notifications','通知'],['about','关于']].map(([k,l])=>`<button class="${state.settingsSection===k?'active':''}" data-action="settings-section" data-section="${k}">${l}</button>`).join('')}
+      </nav>
+      <div class="settings-content">${renderSettingsSection()}</div>
+    </div>
+  </div>`;
+}
+function renderSettingsSection(){
+  switch(state.settingsSection){
+    case 'providers': return renderProviders();
+    case 'templates': return renderTemplates();
+    case 'emby': return renderEmby();
+    case 'notifications': return renderNotifications();
+    case 'about': return renderAbout();
+    default: return renderEndpoints();
+  }
+}
+function renderEndpoints(){
+  return `<section class="panel"><div class="panel-head"><div><h2 class="h3">端点</h2><p class="tiny">OpenList 或本地文件系统。所有写操作经过变更单。</p></div><button class="btn btn-outline btn-sm" data-action="open-add-endpoint">${icon('plus',14)} 添加端点</button></div>
+    <div class="table-wrap"><table><thead><tr><th>名称</th><th>类型</th><th>地址</th><th>能力</th><th>状态</th><th></th></tr></thead><tbody>
+      ${state.endpoints.map(ep=>`<tr><td class="td-title">${esc(ep.name)}</td><td><span class="chip">${esc(ep.kind)}</span></td><td class="mono" style="font-size:10.5px">${esc(ep.url)}</td><td><div class="cap-list">${ep.caps.map(c=>`<span class="cap">${c}</span>`).join('')}</div></td><td><span class="badge tone-green">${icon('check',10)} ${esc(ep.status)}</span></td><td><button class="btn btn-ghost btn-sm" data-action="test-endpoint" data-id="${ep.id}">测试</button></td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="hint" style="margin-top:12px">OpenList 的 QUARK 驱动存在最终一致性延迟；测试连接成功不代表同名覆盖可用。</p>
+  </section>`;
+}
+function renderProviders(){
+  return `<section class="panel"><div class="panel-head"><div><h2 class="h3">Provider</h2><p class="tiny">电影/电视剧优先 TMDB；动漫优先 Bangumi。优先级数字越小越先使用。</p></div><button class="btn btn-primary btn-sm" data-action="save-settings">保存</button></div>
+    ${[{id:'tmdb',name:'TMDB',desc:'电影与电视剧主数据源',priority:10,on:true},{id:'bangumi',name:'Bangumi',desc:'动漫中文标题与集数',priority:20,on:true}].map(p=>`<div class="setting-row">
+      <div class="setting-row-main"><div class="setting-row-title">${p.name}</div><div class="setting-row-sub">${p.desc}</div></div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="secret"><span class="mono">已配置 •••• 7f2a</span></span><label class="field" style="width:86px"><span>优先级</span><input class="input" id="provider-priority-${p.id}" value="${p.priority}" inputmode="numeric"></label><label class="switch"><input type="checkbox" data-check="provider" ${p.on?'checked':''}><span></span></label></div>
+    </div>`).join('')}
+    <div class="form-grid" style="margin-top:14px"><label class="field full"><span>搜索语言</span><select class="input" id="provider-language"><option>zh-CN</option><option>en-US</option><option>ja-JP</option></select><span class="hint">中文优先，缺失字段回退英文。</span></label></div>
+  </section>`;
+}
+function renderTemplates(){
+  return `<section class="panel"><div class="panel-head"><div><h2 class="h3">命名模板</h2><p class="tiny">使用 Jinja2 风格变量；保存前可实时预览。</p></div><button class="btn btn-primary btn-sm" data-action="save-settings">保存模板</button></div>
+    <div class="form-grid">
+      <label class="field"><span>模板名称</span><input class="input" id="template-name" value="默认电影模板"></label>
+      <label class="field"><span>媒体类型</span><select class="input" id="template-type"><option>电影</option><option>电视剧</option><option>动漫</option></select></label>
+      <label class="field full"><span>模板</span><textarea class="input" id="template-body" data-input="template">{{ title }} ({{ year }})/{{ title }} ({{ year }}){{ ext }}</textarea><span class="hint">变量：title、year、season、episode、episode_title、ext、resolution、group</span></label>
+    </div>
+    <div class="panel" style="margin-top:14px;background:#0b0e13"><div class="tiny" style="margin-bottom:6px">实时预览</div><pre class="code" id="template-preview">沙丘：第二部 (2024)/沙丘：第二部 (2024).mkv</pre></div>
+  </section>`;
+}
+function renderEmby(){
+  return `<section class="panel"><div class="panel-head"><div><h2 class="h3">Emby / Jellyfin</h2><p class="tiny">应用成功后可选刷新媒体库。失败只记录告警，不影响应用结果。</p></div><button class="btn btn-primary btn-sm" data-action="save-settings">保存</button></div>
+    <div class="form-grid">
+      <label class="field full"><span>服务地址</span><input class="input" id="emby-url" value="http://192.168.1.10:8096"></label>
+      <label class="field"><span>API Key</span><div class="secret"><span class="mono">已配置 •••• 91c3</span><button class="link-btn" data-action="edit-secret">更换</button></div></label>
+      <label class="field"><span>媒体库 ID</span><input class="input" id="emby-library" value="2f7c9a1e"></label>
+      <div class="field full"><span>启用自动刷新</span><label class="switch"><input type="checkbox" data-check="emby" checked><span></span></label></div>
+    </div>
+    <div class="form-actions"><button class="btn btn-outline btn-sm" data-action="test-emby">${icon('link',14)} 测试连接</button><span class="hint">条目详情可外链到 Emby 媒体库；精确条目深链后续增强。</span></div>
+  </section>`;
+}
+function renderNotifications(){
+  return `<section class="panel"><div class="panel-head"><div><h2 class="h3">通知</h2><p class="tiny">运行失败或自动应用失败时发送 webhook。</p></div><button class="btn btn-primary btn-sm" data-action="save-settings">保存</button></div>
+    <div class="form-grid">
+      <label class="field full"><span>Webhook URL</span><input class="input" id="notify-url" value="https://hooks.example.local/mediaspider" placeholder="https://…"></label>
+      <div class="field full"><span>启用通知</span><label class="switch"><input type="checkbox" data-check="notify" checked><span></span></label></div>
+    </div>
+    <div class="form-actions"><button class="btn btn-outline btn-sm" data-action="test-notify">发送测试通知</button><span class="hint">webhook 超时或失败不会改变运行状态。</span></div>
+  </section>`;
+}
+function renderAbout(){
+  return `<section class="panel"><div class="panel-head"><h2 class="h3">关于</h2><span class="badge tone-green">${icon('check',10)} 运行正常</span></div>
+    <dl class="kv"><dt>版本</dt><dd class="mono">v0.2.0</dd><dt>数据库</dt><dd>SQLite · WAL · 迁移正常</dd><dt>运行模式</dt><dd>单进程 asyncio · 单用户</dd><dt>前端</dt><dd>Vue 3 + TypeScript 设计原型（此页为 HTML 交互稿）</dd><dt>数据</dt><dd>全部为模拟数据，不写入任何真实媒体库。</dd></dl>
+    <div class="form-actions"><button class="btn btn-outline btn-sm" data-action="copy-text" data-copy="MediaSpider v0.2.0 · SQLite WAL · health ok">${icon('copy',14)} 复制诊断信息</button></div>
+  </section>`;
+}
+
+/* ── Render: search overlay ──────────────────────────────────── */
+function renderSearchOverlay(){
+  return `<div class="search-overlay" data-action="close-search-backdrop">
+    <div class="search-panel" role="dialog" aria-modal="true" aria-label="搜索">
+      <div class="search-input-row">${icon('search',20)}<input id="global-search" data-input="global-search" value="${esc(state.searchQuery)}" placeholder="搜索标题、原名或文件名…" aria-label="搜索条目"><button class="icon-btn" data-action="close-search" aria-label="关闭搜索">${icon('close',18)}</button></div>
+      <div id="search-results">${searchResultsHtml()}</div>
+    </div>
+  </div>`;
+}
+function searchResultsHtml(){
+  const q = state.searchQuery.trim().toLowerCase();
+  if (!q) return `<div class="search-hint"><div class="search-hint-title">最近搜索</div><div class="filter-chips"><button data-action="recent-search" data-q="沙丘">沙丘</button><button data-action="recent-search" data-q="芙莉莲">芙莉莲</button><button data-action="recent-search" data-q="繁花">繁花</button></div><p class="tiny">输入至少 2 个字符开始搜索。范围：本地媒体库条目。</p></div>`;
+  const results = items.filter(i => [i.title,i.original,i.source].some(s => (s||'').toLowerCase().includes(q))).slice(0,18);
+  if (!results.length) return `<div class="empty compact"><span class="empty-icon">${icon('search',22)}</span><h3>没有找到匹配的条目</h3><p>试试更短的关键词，或关闭搜索后浏览媒体库。</p></div>`;
+  const groups = {};
+  results.forEach(i => { (groups[i.lib] ||= []).push(i); });
+  return Object.entries(groups).map(([libId, list]) => `<section class="result-group"><div class="result-head">${esc(libraryOf(libId).name)} <span>${list.length}</span></div><div class="search-grid">${list.map(i => `<button class="search-card" data-action="go-item" data-id="${i.id}"><div class="poster-art" style="--p1:${i.art[0]};--p2:${i.art[1]}"><span class="poster-initial">${esc(firstChar(i.title))}</span><span class="poster-kind">${kindLabel(i)}</span></div><div class="poster-title">${esc(i.title)}</div><div class="poster-sub">${esc(itemSub(i))}</div></button>`).join('')}</div></section>`).join('');
+}
+function updateSearchResults(){
+  const box = document.getElementById('search-results');
+  if (box) box.innerHTML = searchResultsHtml();
+}
+
+/* ── Modals ──────────────────────────────────────────────────── */
+let modalConfirm = null;
+function openModal({title, body, footer='', wide=false}){
+  state.libraryMenu = state.userMenu = state.libMenu = state.runMenu = false;
+  state.cardMenu = null;
+  const root = document.getElementById('modal-root');
+  root.hidden = false;
+  root.innerHTML = `<div class="modal-backdrop"><div class="modal ${wide?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-head"><h2 id="modal-title">${title}</h2><button class="icon-btn" data-action="close-modal" aria-label="关闭">${icon('close',18)}</button></div>
+    <div class="modal-body">${body}</div>
+    ${footer?`<div class="modal-foot">${footer}</div>`:''}
+  </div></div>`;
+  setTimeout(() => {
+    const focusable = root.querySelector('input,select,textarea,button');
+    focusable?.focus();
+  }, 0);
+}
+function closeModal(){
+  const root = document.getElementById('modal-root');
+  root.innerHTML = '';
+  root.hidden = true;
+  modalConfirm = null;
+}
+function confirmDialog({title, text, confirmLabel='确认', danger=false, onConfirm}){
+  openModal({
+    title,
+    body:`<p style="line-height:1.7">${text}</p>`,
+    footer:`<button class="btn btn-ghost" data-action="close-modal">取消</button><button class="btn ${danger?'btn-danger':'btn-primary'}" data-action="modal-confirm">${confirmLabel}</button>`
+  });
+  modalConfirm = onConfirm;
+}
+function progressDialog(title, steps, duration, done){
+  openModal({
+    title,
+    body:`<div class="progress-modal"><div class="spinner"></div><div id="progress-text">${steps[0]}</div><div class="progress"><div class="progress-bar" id="progress-bar" style="width:0%"></div></div><p class="tiny">原型模拟操作，不写入真实文件。</p></div>`
+  });
+  const start = Date.now();
+  const timer = setInterval(() => {
+    const bar = document.getElementById('progress-bar');
+    if (!bar) { clearInterval(timer); return; }
+    const pct = Math.min(100, Math.round((Date.now() - start) / duration * 100));
+    bar.style.width = pct + '%';
+    const idx = Math.min(steps.length - 1, Math.floor(pct / 100 * steps.length));
+    const text = document.getElementById('progress-text');
+    if (text && steps[idx]) text.textContent = steps[idx];
+    if (pct >= 100) {
+      clearInterval(timer);
+      setTimeout(() => { closeModal(); done?.(); }, 260);
+    }
+  }, 100);
+}
+function toast(message, tone='info'){
+  const root = document.getElementById('toast-root');
+  const el = document.createElement('div');
+  el.className = 'toast tone-' + tone;
+  el.setAttribute('role','status');
+  el.innerHTML = `<span class="toast-dot"></span><span>${esc(message)}</span>`;
+  root.appendChild(el);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 240); }, 3200);
+}
+
+/* ── Item actions ────────────────────────────────────────────── */
+function rescanItem(id){
+  const item = itemOf(id);
+  if (!item) return;
+  progressDialog('重新刮削', ['搜索 TMDB / Bangumi…','计算候选分数…','拉取详情与海报…'], 1800, () => {
+    item.confidence = Math.min(99, item.confidence + 5);
+    if (item.status === 'failed' || item.status === 'rejected') item.status = 'needs_review';
+    item.scrapedAt = '刚刚';
+    toast(`刮削完成：找到 3 个候选，置信度 ${item.confidence}`, 'success');
+    render();
+  });
+}
+function rescanSelected(){
+  const ids = [...state.selected].filter(id => itemOf(id));
+  if (!ids.length) { toast('请先选择要扫描的条目。', 'warning'); return; }
+  const count = ids.length;
+  progressDialog('正在扫描所选条目', [
+    `读取 ${count} 个源文件…`,
+    '解析文件名与目录结构…',
+    '搜索 TMDB / Bangumi…',
+    '更新候选与置信度…'
+  ], Math.min(3400, 900 + count * 380), () => {
+    let updated = 0;
+    ids.forEach(id => {
+      const item = itemOf(id);
+      if (!item) return;
+      item.confidence = Math.min(99, item.confidence + 5);
+      if (['failed', 'rejected', 'ignored'].includes(item.status)) item.status = 'needs_review';
+      item.scrapedAt = '刚刚';
+      updated += 1;
+    });
+    state.selected.clear();
+    state.selectionMode = false;
+    toast(`已扫描 ${updated} 个条目：候选与置信度已更新`, 'success');
+    render();
+  });
+}
+function openRename(id){
+  const item = itemOf(id);
+  if (!item) return;
+  const suggested = `${targetDir(item)}/${baseName(item)}.mkv`;
+  openModal({
+    title:'重命名条目',
+    body:`<p class="tiny" style="margin-bottom:12px">媒体库内的条目可以单独重命名，不会影响其他条目。</p>
+      <label class="field"><span>目标路径</span><input class="input mono" id="rename-path" value="${esc(suggested)}" aria-label="目标路径"><span class="hint">原型中只更新演示数据，不会写入文件。</span></label>
+      <p class="field-error" id="rename-error" hidden></p>`,
+    footer:`<button class="btn btn-ghost" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="confirm-rename" data-id="${id}">确认重命名</button>`
+  });
+  setTimeout(() => { const input = document.getElementById('rename-path'); input?.focus(); input?.select(); }, 0);
+}
+function confirmRename(id){
+  const input = document.getElementById('rename-path');
+  const err = document.getElementById('rename-error');
+  const value = input?.value.trim();
+  if (!value) {
+    if (err) { err.hidden = false; err.textContent = '目标路径不能为空。'; }
+    input?.focus();
+    return;
+  }
+  closeModal();
+  progressDialog('正在重命名', ['校验目标路径…','移动文件…','更新记录…'], 1000, () => {
+    const item = itemOf(id);
+    item.source = value;
+    item.status = 'planned';
+    opStatus[`${id}-rename`] = 'applied';
+    state.changesets.unshift({id:'cs-'+Date.now(), time:'刚刚', mode:'审核', status:'applied', stats:{items:1,ops:1,auto:0,review:1}, applied:'刚刚'});
+    toast('已重命名：' + value.split('/').pop() + '，元数据待应用', 'success');
+    render();
+  });
+}
+function openMatch(id){
+  const item = itemOf(id);
+  if (!item) return;
+  const list = matchCandidates(item);
+  openModal({
+    title:'手动匹配',
+    wide:true,
+    body:`<p class="tiny" style="margin-bottom:12px">选择一个候选作为匹配结果。匹配后会重新生成计划。</p><div class="candidate-list">${list.map((c,i)=>`<article class="candidate ${i===0?'selected':''}"><div class="candidate-poster" style="--p1:${item.art[0]};--p2:${item.art[1]}"><span>${esc(firstChar(c.title))}</span></div><div class="candidate-main"><div class="candidate-title">${esc(c.title)}</div><div class="candidate-sub">${esc(c.original)} · ${c.year} · ${esc(c.provider)} · #${esc(c.id)}</div><div class="feature-bars">${Object.entries(c.features).map(([k,v])=>`<div class="feature">${esc(k)} ${v}<div class="feature-bar"><span style="width:${v}%"></span></div></div>`).join('')}</div></div><div class="candidate-side"><span class="confidence ${confidenceClass(c.score)}">${c.score}</span><button class="btn btn-sm ${i===0?'btn-outline':'btn-primary'}" data-action="choose-candidate" data-id="${id}" data-index="${i}">${i===0?'当前匹配':'选择'}</button></div></article>`).join('')}</div>`,
+    footer:`<button class="btn btn-ghost" data-action="close-modal">取消</button>`
+  });
+}
+function chooseCandidate(id, index){
+  const item = itemOf(id);
+  const c = matchCandidates(item)[index];
+  item.matchedTitle = c.title;
+  item.confidence = c.score;
+  item.provider = c.provider;
+  item.providerId = c.id;
+  item.status = 'planned';
+  closeModal();
+  toast(`已匹配到「${c.title}」，置信度 ${c.score}`, 'success');
+  render();
+}
+function applyItem(id){
+  const item = itemOf(id);
+  const ops = pendingOps(item);
+  if (!ops.length) { toast('这个条目没有待应用操作。', 'warning'); return; }
+  confirmDialog({
+    title:'应用此条目？',
+    text:`将应用 ${ops.length} 个操作，重命名并写入元数据。应用后可撤销。`,
+    confirmLabel:'应用',
+    onConfirm:() => {
+      closeModal();
+      progressDialog('正在应用条目', ['预检目标路径…','重命名文件…','写入 NFO / 海报 / STRM…'], 1200, () => {
+        doApply([{item, opIds:ops.map(o=>o.id)}]);
+      });
+    }
+  });
+}
+function undoItem(id){
+  confirmDialog({
+    title:'撤销该条目？',
+    text:'将把该条目恢复到整理前的位置与状态。',
+    confirmLabel:'撤销',
+    danger:true,
+    onConfirm:() => {
+      closeModal();
+      progressDialog('正在撤销', ['读取反向操作…','恢复文件…'], 900, () => {
+        const item = itemOf(id);
+        item.status = 'needs_review';
+        opsFor(item).forEach(o => { opStatus[o.id] = 'pending'; });
+        toast('已撤销该条目', 'success');
+        render();
+      });
+    }
+  });
+}
+function toggleIgnore(id){
+  const item = itemOf(id);
+  if (!item) return;
+  if (item.status === 'ignored') {
+    item.status = 'needs_review';
+    toast('已恢复条目', 'success');
+  } else {
+    item.status = 'ignored';
+    toast('已忽略条目', 'success');
+  }
+  state.cardMenu = null;
+  render();
+}
+
+/* ── Apply / undo ────────────────────────────────────────────── */
+function applyReview(){
+  const selected = selectedReviewItems();
+  if (!selected.length) { toast('请先选择要应用的条目。', 'warning'); return; }
+  const plans = selected.map(item => ({item, opIds:[...(state.opSelection[item.id] || new Set())]})).filter(p => p.opIds.length);
+  if (!plans.length) { toast('所选条目没有勾选任何操作。', 'warning'); return; }
+  const total = plans.reduce((n,p) => n + p.opIds.length, 0);
+  confirmDialog({
+    title:`应用 ${total} 个操作？`,
+    text:`将处理 ${plans.length} 个条目：重命名、写入 NFO / 海报 / STRM。目标文件存在同名时将追加 (1)。应用后可撤销。`,
+    confirmLabel:'应用',
+    onConfirm:() => {
+      closeModal();
+      progressDialog('正在应用操作', ['预检目标路径…','重命名文件…','写入 NFO…','写入 STRM…','完成'], 1600, () => doApply(plans));
+    }
+  });
+}
+function doApply(plans){
+  const snapshot = {items:[], ops:[], changesetId:'cs-'+Date.now()};
+  let opCount = 0;
+  plans.forEach(({item, opIds}) => {
+    snapshot.items.push({id:item.id, status:item.status});
+    opIds.forEach(opId => {
+      snapshot.ops.push({opId, status:opStatus[opId] || 'pending'});
+      opStatus[opId] = 'applied';
+      opCount += 1;
+    });
+    const remaining = opsFor(item).some(o => o.status === 'pending');
+    item.status = remaining ? 'planned' : 'applied';
+  });
+  const appliedItems = plans.filter(p => p.item.status === 'applied').map(p => p.item.id);
+  appliedItems.forEach(id => state.selectedReview.delete(id));
+  state.lastApply = snapshot;
+  state.changesets.unshift({id:snapshot.changesetId, time:'刚刚', mode:'审核', status: plans.every(p=>p.item.status==='applied')?'applied':'partially_applied', stats:{items:plans.length,ops:opCount,auto:0,review:opCount}, applied:'刚刚'});
+  toast(`已应用 ${opCount} 个操作`, 'success');
+  state.selectionMode = false;
+  state.selected.clear();
+  render();
+}
+function undoLastApply(){
+  if (!state.lastApply) { toast('没有可撤销的应用。', 'warning'); return; }
+  confirmDialog({
+    title:'撤销本次应用？',
+    text:`将恢复 ${state.lastApply.ops.length} 个操作，并把条目退回整理前状态。`,
+    confirmLabel:'撤销',
+    danger:true,
+    onConfirm:() => {
+      closeModal();
+      progressDialog('正在撤销', ['读取反向操作…','恢复文件…','完成'], 1100, () => {
+        state.lastApply.ops.forEach(o => { opStatus[o.opId] = o.status; });
+        state.lastApply.items.forEach(s => { const it = itemOf(s.id); if (it) it.status = s.status; });
+        const cs = state.changesets.find(c => c.id === state.lastApply.changesetId);
+        if (cs) cs.status = 'undone';
+        state.lastApply = null;
+        toast('已撤销本次应用', 'success');
+        render();
+      });
+    }
+  });
+}
+function bulkApply(){
+  const ids = [...state.selected].filter(id => { const it = itemOf(id); return it && pendingOps(it).length; });
+  if (!ids.length) { toast('所选条目没有待应用操作。', 'warning'); return; }
+  const plans = ids.map(id => ({item:itemOf(id), opIds:pendingOps(itemOf(id)).map(o=>o.id)}));
+  const total = plans.reduce((n,p)=>n+p.opIds.length,0);
+  confirmDialog({title:`应用 ${total} 个操作？`, text:`将处理 ${plans.length} 个条目。`, confirmLabel:'应用', onConfirm:()=>{closeModal();progressDialog('正在应用操作',['预检…','执行…','完成'],1300,()=>doApply(plans));}});
+}
+function bulkIgnore(){
+  const n = state.selected.size;
+  state.selected.forEach(id => { const it = itemOf(id); if (it) it.status = 'ignored'; });
+  state.selected.clear();
+  state.selectionMode = false;
+  toast(`已忽略 ${n} 个条目`, 'success');
+  render();
+}
+
+/* ── Runs ────────────────────────────────────────────────────── */
+function startRun(libId, mode){
+  if (state.run.active) { toast('已有运行进行中，请等待完成或取消。', 'warning'); return; }
+  const lib = libraryOf(libId);
+  if (mode === 'auto' && lib.policy !== 'auto' && libId !== 'anime') {
+    toast('该媒体库策略为全部审核，请先在库设置中改为自动。', 'warning');
+    return;
+  }
+  state.run = {active:true, status:'running', libId, mode, stage:'scan', done:0, total:100, started:new Date(), logs:[{t:timeNow(),l:'info',m:`run created · library=${lib.name} · mode=${mode}`}]};
+  state.runMenu = false;
+  toast(`${mode==='auto'?'自动':'审核'}运行已开始`, 'info');
+  render();
+  const timer = setInterval(() => {
+    if (!state.run.active) { clearInterval(timer); return; }
+    state.run.done = Math.min(100, state.run.done + 3 + Math.floor(Math.random()*5));
+    const d = state.run.done;
+    const nextStage = d < 28 ? 'scan' : d < 52 ? 'parse' : d < 82 ? 'scrape' : d < 100 ? 'plan' : 'done';
+    if (nextStage !== state.run.stage) {
+      state.run.stage = nextStage;
+      state.run.logs.push({t:timeNow(),l:'info',m:`stage → ${nextStage}`});
+    }
+    if (d > 20 && d < 26) state.run.logs.push({t:timeNow(),l:'info',m:'scan 1,284 files · ignore samples/trailers'});
+    if (d > 48 && d < 54) state.run.logs.push({t:timeNow(),l:'warn',m:'provider rate limited, retrying in 2s'});
+    if (d > 76 && d < 84) state.run.logs.push({t:timeNow(),l:'ok',m:'scrape 1,190/1,190 · 3,402 operations planned'});
+    if (d >= 100) {
+      clearInterval(timer);
+      state.run.active = false;
+      state.run.status = 'completed';
+      state.run.stage = 'done';
+      state.run.logs.push({t:timeNow(),l:'ok',m:`run completed · ${mode==='auto'?'自动应用 3,180 项，222 项待审核':'变更单已生成，222 项待审核'}`});
+      const lib = libraryOf(state.run.libId);
+      if (lib) { lib.lastRun = '刚刚'; lib.count += 2; }
+      toast(mode==='auto' ? '自动整理完成，变更单已应用。' : '扫描完成，变更单已生成。', 'success');
+      render();
+      return;
+    }
+    // update only the live regions to avoid disturbing the user
+    const strip = document.querySelector('.run-strip');
+    if (strip) strip.outerHTML = renderRunStrip();
+    if (state.route === 'activity') render();
+    else updateTopbarActivity();
+  }, 450);
+  state.runTimer = timer;
+}
+function cancelRun(){
+  if (!state.run.active) { toast('当前没有运行中的任务。', 'warning'); return; }
+  if (state.runTimer) clearInterval(state.runTimer);
+  state.run.active = false;
+  state.run.status = 'cancelled';
+  state.run.logs.push({t:timeNow(),l:'warn',m:'run cancelled by user'});
+  toast('已取消运行', 'success');
+  render();
+}
+function retryRun(){
+  const libId = state.run.libId || 'movies';
+  const mode = state.run.mode || 'review';
+  startRun(libId, mode);
+}
+function timeNow(){
+  const d = new Date();
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function updateTopbarActivity(){
+  const btn = document.querySelector('.topbar [data-action="go-activity"].icon-btn');
+  if (!btn) return;
+  btn.classList.toggle('busy', state.run.active);
+  const dot = btn.querySelector('.pulse-dot');
+  if (state.run.active && !dot) btn.insertAdjacentHTML('beforeend','<span class="pulse-dot"></span>');
+  if (!state.run.active && dot) dot.remove();
+}
+
+/* ── Library actions ─────────────────────────────────────────── */
+function startLibraryRun(libId, mode){
+  startRun(libId, mode);
+}
+function openChangeset(id){
+  const cs = state.changesets.find(c => c.id === id);
+  if (!cs) return;
+  const ops = [
+    ['重命名','/Movies/The.Substance.2024.1080p.WEB-DL.mkv','/Movies/某种物质 (2024)/某种物质 (2024).mkv',92,'applied'],
+    ['写入 NFO','—','/Movies/某种物质 (2024)/movie.nfo',85,'applied'],
+    ['上传海报','—','/Movies/某种物质 (2024)/poster.jpg',85,'pending'],
+    ['重命名','/Movies/Poor.Things.2023.1080p.BluRay.mkv','/Movies/可怜的东西 (2023)/可怜的东西 (2023).mkv',58,'pending']
+  ];
+  const root = document.getElementById('modal-root');
+  root.hidden = false;
+  root.innerHTML = `<div class="drawer-backdrop" data-action="close-drawer-backdrop"><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head"><div><h2 id="drawer-title" style="font-size:17px">整理记录 · ${esc(cs.time)}</h2><p class="tiny">${esc(cs.mode)}运行 · ${esc(cs.id)}</p></div><div style="display:flex;gap:6px;align-items:center">${badge(cs.status==='applied'?'applied_cs':cs.status)}<button class="icon-btn" data-action="close-drawer" aria-label="关闭">${icon('close',18)}</button></div></div>
+    <div class="drawer-body">
+      <div class="run-stats" style="margin-bottom:16px"><div class="stat"><div class="stat-value">${cs.stats.items}</div><div class="stat-label">条目</div></div><div class="stat"><div class="stat-value">${cs.stats.ops}</div><div class="stat-label">操作</div></div><div class="stat"><div class="stat-value">${cs.stats.auto}</div><div class="stat-label">自动</div></div><div class="stat"><div class="stat-value">${cs.stats.review}</div><div class="stat-label">待审</div></div></div>
+      <div class="op-list">${ops.map(([kind,from,to,conf,status])=>`<div class="op ${status==='applied'?'selected':''}"><span class="check">${status==='applied'?icon('check',15):icon('clock',15)}</span><div><div class="op-head"><span class="op-kind">${kind}</span><span class="confidence">${conf}</span>${badge(status)}</div><div class="op-path"><span>${esc(from)}</span><span>→</span><span>${esc(to)}</span></div></div></div>`).join('')}</div>
+      <div class="form-actions">${cs.status==='planned'||cs.status==='partially_applied'?`<button class="btn btn-primary btn-sm" data-action="apply-changeset-demo">应用剩余</button>`:''}${cs.status==='applied'||cs.status==='partially_applied'?`<button class="btn btn-danger-outline btn-sm" data-action="undo-changeset-demo">撤销变更单</button>`:''}</div>
+      <p class="tiny" style="margin-top:14px">操作按条目分组；实际界面会显示每个条目的海报与标题。应用/撤销通过轮询更新状态。</p>
+    </div>
+  </aside></div>`;
+}
+
+/* ── Settings actions ────────────────────────────────────────── */
+function openAddEndpoint(){
+  openModal({
+    title:'添加端点',
+    body:`<div class="form-grid">
+      <label class="field full"><span>名称</span><input class="input" id="ep-name" placeholder="例如：家庭 OpenList"></label>
+      <label class="field"><span>类型</span><select class="input" id="ep-kind"><option>OpenList</option><option>Local</option></select></label>
+      <label class="field"><span>根路径</span><input class="input" id="ep-path" value="/" placeholder="/Movies"></label>
+      <label class="field full"><span>地址 / 根目录</span><input class="input" id="ep-url" placeholder="http://192.168.1.8:5244 或 /media"></label>
+      <label class="field full"><span>凭据</span><input class="input" id="ep-token" type="password" placeholder="Token 或用户名 / 密码"><span class="hint">保存后只显示“已配置”，不回显明文。</span></label>
+    </div>`,
+    footer:`<button class="btn btn-ghost" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="save-endpoint">添加并测试</button>`
+  });
+}
+function saveEndpoint(){
+  const name = document.getElementById('ep-name')?.value.trim() || '新端点';
+  const kind = document.getElementById('ep-kind')?.value || 'OpenList';
+  const url = document.getElementById('ep-url')?.value.trim() || '—';
+  const path = document.getElementById('ep-path')?.value.trim() || '/';
+  state.endpoints.push({id:'ep-'+Date.now(), name, kind, url, path, status:'待测试', caps:['list']});
+  closeModal();
+  toast(`已添加端点「${name}」，请测试连接`, 'success');
+  render();
+}
+
+/* ── Wizard ──────────────────────────────────────────────────── */
+function openWizard(){
+  state.wizard = {name:'', type:'movie', endpoint:'ep-1', path:'/', policy:'review_all', threshold:'90'};
+  state.wizardStep = 0;
+  renderWizard();
+}
+function renderWizard(){
+  const w = state.wizard;
+  const steps = ['基本信息','来源端点','整理规则','调度与确认'];
+  const step = state.wizardStep;
+  let body = '';
+  if (step === 0) {
+    body = `<div class="form-grid">
+      <label class="field full"><span>媒体库名称</span><input class="input" id="wiz-name" data-input="wizard-name" value="${esc(w.name)}" placeholder="例如：电影库" autofocus></label>
+      <div class="field full"><span>媒体类型</span><div class="type-grid">${[['movie','电影',icon('film',20)],['tv','电视剧',icon('tv',20)],['anime','动漫',icon('sparkle',20)]].map(([k,l,ic])=>`<button class="type-card ${w.type===k?'active':''}" data-action="wizard-type" data-type="${k}"><span class="type-icon">${ic}</span>${l}</button>`).join('')}</div></div>
+    </div>`;
+  } else if (step === 1) {
+    body = `<div class="form-grid">
+      <label class="field full"><span>来源端点</span><select class="input" id="wiz-endpoint" data-input="wizard-endpoint">${state.endpoints.map(ep=>`<option value="${ep.id}" ${w.endpoint===ep.id?'selected':''}>${esc(ep.name)} · ${esc(ep.kind)} · ${esc(ep.url)}</option>`).join('')}</select><span class="hint">OpenList 与本地路径都通过统一端点适配器访问。</span></label>
+      <label class="field full"><span>根路径</span><input class="input mono" id="wiz-path" data-input="wizard-path" value="${esc(w.path)}" placeholder="/Movies"><span class="hint">所有条目路径都相对于这个根路径；拒绝 .. 与根外路径。</span></label>
+    </div>
+    <div class="form-actions"><button class="btn btn-outline btn-sm" data-action="test-endpoint-demo">测试连接</button></div>`;
+  } else if (step === 2) {
+    body = `<div class="form-grid">
+      <label class="field"><span>执行策略</span><select class="input" id="wiz-policy" data-input="wizard-policy"><option value="review_all" ${w.policy==='review_all'?'selected':''}>全部审核</option><option value="auto" ${w.policy==='auto'?'selected':''}>自动应用高置信度</option></select></label>
+      <label class="field"><span>自动应用阈值</span><input class="input" id="wiz-threshold" data-input="wizard-threshold" value="${esc(w.threshold)}" inputmode="numeric"><span class="hint">默认 90；低于审核阈值的条目不进入计划。</span></label>
+      <label class="field full"><span>命名模板</span><select class="input" id="wiz-template"><option>默认电影模板 · {{ title }} ({{ year }})</option><option>默认电视剧模板 · SxxExx</option><option>默认动漫模板 · 含集标题</option></select></label>
+      <label class="field full"><span>元数据落点</span><select class="input"><option>源目录</option><option>镜像目录</option><option>两者</option></select><span class="hint">镜像需要额外端点与根路径，可在创建后到编辑页配置。</span></label>
+    </div>`;
+  } else {
+    body = `<div class="form-grid">
+      <label class="field"><span>调度</span><select class="input" id="wiz-schedule"><option>关闭</option><option>间隔 · 每 60 分钟</option><option>定时 · 每天 03:00</option></select></label>
+      <label class="field"><span>时区</span><select class="input"><option>UTC</option><option>Asia/Shanghai</option></select></label>
+      <div class="field full"><span>摘要</span><div class="panel" style="padding:12px;background:var(--surface-2)"><dl class="kv"><dt>名称</dt><dd>${esc(w.name || '未命名媒体库')}</dd><dt>类型</dt><dd>${esc({movie:'电影',tv:'电视剧',anime:'动漫'}[w.type]||w.type)}</dd><dt>端点</dt><dd>${esc(state.endpoints.find(e=>e.id===w.endpoint)?.name || '—')}</dd><dt>根路径</dt><dd class="mono">${esc(w.path)}</dd><dt>策略</dt><dd>${w.policy==='auto'?'自动应用 ≥ '+w.threshold:'全部审核'}</dd></dl></div></div>
+    </div>`;
+  }
+  openModal({
+    title:'添加媒体库',
+    wide:true,
+    body:`<div class="wizard-steps">${steps.map((s,i)=>`<span class="wizard-step ${i===step?'active':i<step?'done':''}">${i+1}. ${s}</span>`).join('')}</div>
+      <p class="field-error" id="wizard-error" hidden></p>${body}`,
+    footer:`${step>0?`<button class="btn btn-ghost" data-action="wizard-prev">上一步</button>`:''}<button class="btn btn-ghost" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="${step===3?'wizard-create':'wizard-next'}">${step===3?'创建媒体库':'下一步'}</button>`
+  });
+}
+function readWizardForm(){
+  const w = state.wizard;
+  const name = document.getElementById('wiz-name');
+  const path = document.getElementById('wiz-path');
+  const endpoint = document.getElementById('wiz-endpoint');
+  const policy = document.getElementById('wiz-policy');
+  const threshold = document.getElementById('wiz-threshold');
+  if (name) w.name = name.value.trim();
+  if (path) w.path = path.value.trim();
+  if (endpoint) w.endpoint = endpoint.value;
+  if (policy) w.policy = policy.value;
+  if (threshold) w.threshold = threshold.value.trim();
+}
+function wizardNext(){
+  readWizardForm();
+  const err = document.getElementById('wizard-error');
+  if (state.wizardStep === 0 && !state.wizard.name) {
+    if (err) { err.hidden = false; err.textContent = '请填写媒体库名称。'; }
+    return;
+  }
+  if (state.wizardStep === 1 && !state.wizard.path) {
+    if (err) { err.hidden = false; err.textContent = '请填写根路径。'; }
+    return;
+  }
+  state.wizardStep = Math.min(3, state.wizardStep + 1);
+  renderWizard();
+}
+function wizardPrev(){
+  readWizardForm();
+  state.wizardStep = Math.max(0, state.wizardStep - 1);
+  renderWizard();
+}
+function wizardCreate(){
+  readWizardForm();
+  if (!state.wizard.name) { toast('请填写媒体库名称。', 'warning'); return; }
+  const lib = {
+    id:'lib-'+Date.now(), name:state.wizard.name,
+    type:{movie:'电影',tv:'电视剧',anime:'动漫'}[state.wizard.type] || '电影',
+    typeKey:state.wizard.type,
+    endpoint:`${state.endpoints.find(e=>e.id===state.wizard.endpoint)?.name || '端点'} · ${state.wizard.path}`,
+    path:state.wizard.path, count:0, lastRun:'尚未运行', policy:state.wizard.policy, cover:[]
+  };
+  libraries.push(lib);
+  state.libraryId = lib.id;
+  state.tab = 'browse';
+  closeModal();
+  toast(`已创建媒体库「${lib.name}」`, 'success');
+  navigate('library');
+}
+
+/* ── Event handling ──────────────────────────────────────────── */
+document.addEventListener('click', event => {
+  const actionEl = event.target.closest('[data-action]');
+  if (!actionEl) {
+    if (state.libraryMenu || state.userMenu || state.libMenu || state.runMenu || state.cardMenu) {
+      state.libraryMenu = state.userMenu = state.libMenu = state.runMenu = false;
+      state.cardMenu = null;
+      render();
+    }
+    return;
+  }
+  if (event.target.closest('.check')) return;
+  const action = actionEl.dataset.action;
+  const id = actionEl.dataset.id;
+  const lib = actionEl.dataset.lib;
+
+  switch(action){
+    case 'skip-main': event.preventDefault(); document.getElementById('main')?.focus(); document.getElementById('main')?.scrollIntoView({block:'start'}); break;
+    case 'go-home': state.route='home'; navigate('home'); break;
+    case 'go-library': if (lib) { if (state.libraryId !== lib) { state.selectedReview.clear(); state.opSelection={}; state.selected.clear(); } state.libraryId=lib; state.tab='browse'; state.q=''; state.filter='all'; state.reviewCleared=false; seedReviewSelection(true); } navigate('library'); break;
+    case 'go-review': if (lib) { if (state.libraryId !== lib) { state.selectedReview.clear(); state.opSelection={}; } state.libraryId=lib; state.reviewCleared=false; seedReviewSelection(true); } state.tab='review'; navigate('review'); break;
+    case 'go-item': if (id) { state.itemId=id; state.itemTab='overview'; state.cardMenu=null; state.searchOpen=false; navigate('item'); } break;
+    case 'go-activity': state.route='activity'; navigate('activity'); break;
+    case 'go-config': state.route='config'; navigate('config'); break;
+    case 'open-search': state.searchOpen=true; state.searchQuery=''; render(); setTimeout(()=>document.getElementById('global-search')?.focus(),0); break;
+    case 'close-search': state.searchOpen=false; render(); break;
+    case 'close-search-backdrop': if (event.target.classList.contains('search-overlay')) { state.searchOpen=false; render(); } break;
+    case 'recent-search': state.searchQuery=actionEl.dataset.q||''; render(); setTimeout(()=>{const i=document.getElementById('global-search');i?.focus();i?.setSelectionRange(i.value.length,i.value.length);},0); break;
+    case 'toggle-library-menu': state.libraryMenu=!state.libraryMenu; state.userMenu=false; render(); break;
+    case 'toggle-user-menu': state.userMenu=!state.userMenu; state.libraryMenu=false; render(); break;
+    case 'logout': state.userMenu=false; navigate('login'); toast('已退出登录（原型）。', 'info'); break;
+    case 'do-login': navigate('home'); toast('已登录（原型）。', 'success'); break;
+    case 'show-setup': openModal({title:'初始化管理员', body:`<div class="form-grid"><label class="field full"><span>用户名</span><input class="input" id="setup-user" value="admin" autocomplete="username"></label><label class="field full"><span>密码</span><input class="input" id="setup-pass" type="password" autocomplete="new-password" placeholder="至少 8 位"></label><p class="tiny">原型不会发送真实请求；初始化流程见设计文档 3.9。</p></div>`, footer:`<button class="btn btn-ghost" data-action="close-modal">取消</button><button class="btn btn-primary" data-action="do-setup">创建管理员</button>`}); break;
+    case 'do-setup': closeModal(); navigate('home'); toast('管理员账户已创建（原型）。', 'success'); break;
+    case 'toggle-run-menu': state.runMenu=!state.runMenu; render(); break;
+    case 'toggle-lib-menu': state.libMenu=!state.libMenu; render(); break;
+    case 'tab-browse': state.tab='browse'; navigate('library'); break;
+    case 'tab-review': state.tab='review'; seedReviewSelection(true); navigate('review'); break;
+    case 'tab-history': state.tab='history'; navigate('library'); break;
+    case 'filter-status': state.filter=actionEl.dataset.status; render(); break;
+    case 'set-view': state.view=actionEl.dataset.view; render(); break;
+    case 'clear-filters': state.filter='all'; state.q=''; state.sort='recent'; render(); break;
+    case 'toggle-select': state.selectionMode=!state.selectionMode; if(!state.selectionMode) state.selected.clear(); render(); break;
+    case 'toggle-item-select': if (id) { if (state.selected.has(id)) state.selected.delete(id); else state.selected.add(id); render(); } break;
+    case 'clear-selection': state.selected.clear(); state.selectionMode=false; render(); break;
+    case 'bulk-ignore': bulkIgnore(); break;
+    case 'bulk-apply': bulkApply(); break;
+    case 'rescan-selected': rescanSelected(); break;
+    case 'open-card-menu': event.stopPropagation(); state.cardMenu = state.cardMenu === id ? null : id; render(); break;
+    case 'scroll-row': {
+      const row = document.getElementById(actionEl.dataset.row);
+      row?.scrollBy({left: (Number(actionEl.dataset.dir)||1) * Math.min(600, row.clientWidth*0.8), behavior:'smooth'});
+      break;
+    }
+    case 'run-library': startLibraryRun(lib || state.libraryId, actionEl.dataset.mode || 'review'); break;
+    case 'cancel-run': cancelRun(); break;
+    case 'retry-run': retryRun(); break;
+    case 'test-library': state.libMenu=false; toast('端点连接正常（原型）。', 'success'); render(); break;
+    case 'delete-library': state.libMenu=false; confirmDialog({title:'删除媒体库？', text:'仅删除媒体库配置与历史记录，不会删除媒体文件或已整理内容。', confirmLabel:'删除', danger:true, onConfirm:()=>{const idx=libraries.findIndex(l=>l.id===state.libraryId); if(idx>=0) libraries.splice(idx,1); closeModal(); toast('已删除媒体库配置（原型）','success'); state.libraryId=libraries[0]?.id||'movies'; navigate('home');}}); break;
+    case 'edit-library': state.libMenu=false; toast('编辑媒体库：复用四步向导（原型）。', 'info'); render(); break;
+    case 'open-changeset': openChangeset(id); break;
+    case 'close-drawer': closeModal(); break;
+    case 'close-drawer-backdrop': if (event.target.classList.contains('drawer-backdrop')) closeModal(); break;
+    case 'item-tab': state.itemTab=actionEl.dataset.tab; render(); break;
+    case 'preview-tab': state.previewTab=actionEl.dataset.tab; render(); break;
+    case 'rescan-item': state.cardMenu=null; rescanItem(id || state.itemId); break;
+    case 'open-rename': state.cardMenu=null; openRename(id || state.itemId); break;
+    case 'confirm-rename': confirmRename(actionEl.dataset.id || state.itemId); break;
+    case 'open-match': openMatch(id || state.itemId); break;
+    case 'choose-candidate': chooseCandidate(actionEl.dataset.id, Number(actionEl.dataset.index)); break;
+    case 'apply-item': state.cardMenu=null; applyItem(id || state.itemId); break;
+    case 'undo-item': undoItem(id || state.itemId); break;
+    case 'open-emby': toast('将打开 Emby 媒体库（原型中不跳转）。', 'info'); break;
+    case 'toggle-ignore': toggleIgnore(id); break;
+    case 'activate-review': state.activeReviewId=id; render(); break;
+    case 'select-all-review': state.reviewCleared=false; reviewItemsOf(state.libraryId).forEach(i=>state.selectedReview.add(i.id)); render(); break;
+    case 'clear-review': state.selectedReview.clear(); state.reviewCleared=true; render(); break;
+    case 'apply-review': applyReview(); break;
+    case 'undo-apply': undoLastApply(); break;
+    case 'settings-section': state.settingsSection=actionEl.dataset.section; render(); break;
+    case 'open-add-endpoint': openAddEndpoint(); break;
+    case 'save-endpoint': saveEndpoint(); break;
+    case 'test-endpoint': toast('连接成功：可列目录、可重命名（原型）。', 'success'); break;
+    case 'save-settings': toast('设置已保存（原型，不写入后端）。', 'success'); break;
+    case 'test-emby': toast('Emby 连接成功：库刷新可用（原型）。', 'success'); break;
+    case 'test-notify': toast('测试通知已发送（原型）。', 'success'); break;
+    case 'edit-secret': toast('更换密钥：原型中不展开明文。', 'info'); break;
+    case 'open-add-library': openWizard(); break;
+    case 'wizard-type': state.wizard.type=actionEl.dataset.type; renderWizard(); break;
+    case 'wizard-next': wizardNext(); break;
+    case 'wizard-prev': wizardPrev(); break;
+    case 'wizard-create': wizardCreate(); break;
+    case 'test-endpoint-demo': toast('端点可访问：已列出根目录（原型）。', 'success'); break;
+    case 'modal-confirm': if (modalConfirm) { const fn = modalConfirm; modalConfirm = null; fn(); } break;
+    case 'close-modal': closeModal(); break;
+    case 'copy-text': {
+      startCopy(actionEl.dataset.copy || '');
+      break;
+    }
+    case 'run-detail-demo': toast('已加载该运行详情（原型示例）。', 'info'); break;
+    case 'apply-changeset-demo': closeModal(); toast('已应用剩余操作（原型）。', 'success'); break;
+    case 'undo-changeset-demo': closeModal(); toast('已撤销变更单（原型）。', 'success'); break;
+    default: break;
+  }
+});
+
+document.addEventListener('change', event => {
+  const el = event.target;
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return;
+  if (el.matches('[data-check="review"]')) {
+    if (el.checked) state.selectedReview.add(el.dataset.id); else state.selectedReview.delete(el.dataset.id);
+    render();
+  } else if (el.matches('[data-check="op"]')) {
+    const itemId = el.dataset.item;
+    if (!state.opSelection[itemId]) state.opSelection[itemId] = new Set();
+    if (el.checked) state.opSelection[itemId].add(el.dataset.op); else state.opSelection[itemId].delete(el.dataset.op);
+    render();
+  } else if (el.matches('[data-check="item"]')) {
+    if (el.checked) state.selected.add(el.dataset.id); else state.selected.delete(el.dataset.id);
+    render();
+  } else if (el.matches('[data-change="sort"]')) {
+    state.sort = el.value; render();
+  } else if (el.matches('[data-check="provider"], [data-check="emby"], [data-check="notify"]')) {
+    toast('开关已更新（原型）。', 'info');
+  }
+});
+
+document.addEventListener('input', event => {
+  const el = event.target;
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) return;
+  if (el.matches('[data-input="library-search"]')) {
+    state.q = el.value; updateGrid();
+  } else if (el.matches('[data-input="global-search"]')) {
+    state.searchQuery = el.value; updateSearchResults();
+  } else if (el.matches('[data-input="op-path"]')) {
+    opTargets[el.dataset.op] = el.value;
+  } else if (el.matches('[data-input="template"]')) {
+    updateTemplatePreview();
+  } else if (el.matches('[data-input="wizard-name"]')) {
+    state.wizard.name = el.value;
+  } else if (el.matches('[data-input="wizard-path"]')) {
+    state.wizard.path = el.value;
+  } else if (el.matches('[data-input="wizard-threshold"]')) {
+    state.wizard.threshold = el.value;
+  } else if (el.matches('[data-input="wizard-endpoint"]')) {
+    state.wizard.endpoint = el.value;
+  } else if (el.matches('[data-input="wizard-policy"]')) {
+    state.wizard.policy = el.value;
+  }
+});
+
+document.addEventListener('keydown', event => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    state.searchOpen = true; state.searchQuery = ''; render();
+    setTimeout(()=>document.getElementById('global-search')?.focus(),0);
+    return;
+  }
+  if (event.key === 'Escape') {
+    const modal = document.getElementById('modal-root');
+    if (modal && !modal.hidden) { closeModal(); return; }
+    if (state.searchOpen) { state.searchOpen = false; render(); return; }
+    if (state.libraryMenu || state.userMenu || state.libMenu || state.runMenu) { state.libraryMenu=state.userMenu=state.libMenu=state.runMenu=false; render(); }
+  }
+  if (event.key === 'Enter' && event.target.matches('tr[data-action], .review-item[data-action]')) {
+    event.preventDefault();
+    event.target.click();
+    return;
+  }
+  if (event.key === 'Tab') {
+    const modal = document.getElementById('modal-root');
+    if (!modal || modal.hidden) return;
+    const focusables = [...modal.querySelectorAll('button,input,select,textarea,a[href]')].filter(el => !el.disabled && el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length-1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+});
+
+function updateTemplatePreview(){
+  const body = document.getElementById('template-body')?.value || '';
+  const preview = document.getElementById('template-preview');
+  if (!preview) return;
+  let out = body
+    .replace(/\{\{\s*title\s*\}\}/g,'沙丘：第二部')
+    .replace(/\{\{\s*year\s*\}\}/g,'2024')
+    .replace(/\{\{\s*season[^}]*\}\}/g,'01')
+    .replace(/\{\{\s*episode[^}]*\}\}/g,'03')
+    .replace(/\{\{\s*episode_title\s*\}\}/g,'沙丘')
+    .replace(/\{\{\s*ext\s*\}\}/g,'.mkv')
+    .replace(/\{\{\s*resolution\s*\}\}/g,'2160p')
+    .replace(/\{\{\s*group\s*\}\}/g,'WebDL');
+  preview.textContent = out || '（模板为空）';
+}
+async function startCopy(text){
+  if (!text) { toast('没有可复制的内容。', 'warning'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制到剪贴板', 'success');
+  } catch {
+    toast('无法访问剪贴板，请手动选择文本。', 'warning');
+  }
+}
+
+/* ── Init ────────────────────────────────────────────────────── */
+state.route = parseHash();
+seedReviewSelection(true);
+render();
+</script>

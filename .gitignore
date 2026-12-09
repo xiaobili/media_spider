@@ -1,0 +1,7 @@
+openlist-api-llms.txt
+openlist-token.toml
+
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
