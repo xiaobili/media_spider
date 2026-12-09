@@ -670,6 +670,7 @@ CREATE TABLE libraries (
   apply_policy           TEXT NOT NULL DEFAULT 'review_all' CHECK (apply_policy IN ('review_all','auto')),
   auto_threshold         INTEGER NOT NULL DEFAULT 90 CHECK (auto_threshold BETWEEN 0 AND 100),
   review_threshold       INTEGER NOT NULL DEFAULT 60 CHECK (review_threshold BETWEEN 0 AND 100),
+  write_concurrency      INTEGER NOT NULL DEFAULT 4 CHECK (write_concurrency BETWEEN 1 AND 16),
   scan_options_json      TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(scan_options_json)),
   strm_options_json      TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(strm_options_json)),
   enabled                INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
@@ -979,6 +980,7 @@ CREATE INDEX idx_backups_op ON backups(op_id);
   "apply_policy": "review_all",
   "auto_threshold": 90,
   "review_threshold": 60,
+  "write_concurrency": 4,
   "scan_options": {
     "default_scan_mode": "incremental",
     "min_size_mb": 50,
@@ -998,6 +1000,8 @@ CREATE INDEX idx_backups_op ON backups(op_id);
 ```
 
 `hash_mode`：`off` / `changed` / `all`。默认 `off`，避免对大视频做全量哈希；外部重命名合并优先使用 `size + mtime`。
+
+`write_concurrency`：应用 / 撤销时媒体库内条目之间的写并发数，默认 `4`，范围 `1–16`；实际并发 = `min(write_concurrency, 端点并发上限)`，同一条目内操作仍保持顺序。
 
 ### 7.5 运行
 
@@ -2347,6 +2351,10 @@ services:
   "review": 9
 }
 ```
+
+### A.6 `write_concurrency`（媒体库）
+
+整数，默认 `4`，范围 `1–16`。应用 / 撤销时条目之间的实际并发 = `min(write_concurrency, 端点并发上限)`；同一条目内的操作顺序不变。
 
 ---
 
