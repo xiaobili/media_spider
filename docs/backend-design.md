@@ -1339,6 +1339,159 @@ interface RunStatsDTO {
 }
 ```
 
+#### 7.11.2 资源 DTO
+
+**认证**
+
+```ts
+interface UserDTO {
+  id: string;
+  username: string;
+}
+
+interface AuthSessionDTO {
+  user: UserDTO;
+  csrf_token: string;
+  expires_at: string;
+}
+
+interface MeDTO {
+  user: UserDTO;
+  csrf_token: string;
+  expires_at: string;
+  needs_setup: boolean;
+}
+```
+
+**端点**
+
+```ts
+interface EndpointCapabilitiesDTO {
+  list: boolean;
+  stat: boolean;
+  mkdir: boolean;
+  rename: boolean;
+  move: boolean;
+  upload: boolean;
+  write_text: boolean;
+  delete: boolean;
+  hash: boolean;
+  playback_url: boolean;
+  driver: string;
+  concurrency_limit: number;
+}
+
+interface EndpointDTO {
+  id: string;
+  name: string;
+  kind: EndpointKind;
+  base_url: string | null;
+  root_path: string;
+  credentials_configured: boolean;
+  enabled: boolean;
+  capabilities: EndpointCapabilitiesDTO;
+  capabilities_checked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface EndpointTestDTO {
+  ok: boolean;
+  latency_ms: number | null;
+  capabilities: EndpointCapabilitiesDTO;
+  message: string | null;
+}
+```
+
+**媒体库**
+
+```ts
+interface ScanOptionsDTO {
+  default_scan_mode: ScanMode;
+  min_size_mb: number;
+  max_depth: number;
+  ignore_patterns: string[];
+  follow_symlinks: boolean;
+  hash_mode: HashMode;
+  video_exts: string[];
+  companion_exts: string[];
+}
+
+interface StrmOptionsDTO {
+  metadata_target: MetadataTarget;
+  mirror: EndpointRootDTO | null;
+  strm_targets: EndpointRootDTO[];
+  url_strategy: UrlStrategy;
+  content_template: string;
+}
+
+interface LibraryStatsDTO {
+  item_count: number;
+  review_count: number;
+  missing_count: number;
+  last_run_at: string | null;
+  last_run_status: RunStatus | null;
+}
+
+interface LibraryDTO {
+  id: string;
+  name: string;
+  endpoint_id: string;
+  root_path: string;
+  media_type: MediaType;
+  naming_template_id: string | null;
+  provider_priority: ProviderName[];
+  apply_policy: ApplyPolicy;
+  auto_threshold: number;
+  review_threshold: number;
+  write_concurrency: number;
+  scan_options: ScanOptionsDTO;
+  strm_options: StrmOptionsDTO;
+  enabled: boolean;
+  stats: LibraryStatsDTO;
+  created_at: string;
+  updated_at: string;
+}
+
+interface LibraryTestDTO {
+  ok: boolean;
+  latency_ms: number | null;
+  message: string | null;
+}
+```
+
+**运行**
+
+```ts
+interface RunDTO {
+  id: string;
+  library_id: string;
+  kind: RunKind;
+  scan_mode: ScanMode;
+  scope_item_id: string | null;
+  status: RunStatus;
+  stage: RunStage | null;
+  stats: RunStatsDTO;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+interface RunAcceptedDTO {
+  id: string;
+  status: RunStatus;
+  scan_mode: ScanMode;
+  scope_item_id: string | null;
+  events_url: string;
+}
+
+interface RunCancelAckDTO {
+  id: string;
+  status: RunStatus;
+}
+```
+
 ---
 
 ## 8. 服务层与流水线设计
