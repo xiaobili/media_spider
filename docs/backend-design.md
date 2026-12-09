@@ -1269,6 +1269,78 @@ Cache-Control: no-cache
 
 ---
 
+### 7.11 响应 DTO 契约
+
+**原则**
+
+- Pydantic v2 `response_model` 是唯一来源；路由不得返回裸 `dict`。
+- OpenAPI 快照测试保证契约稳定；前端用 `openapi-typescript` 生成 `src/api/schema.d.ts`，不手写 DTO。
+- JSON 字段保持 snake_case；时间统一 UTC ISO 8601；ID 为带前缀 ULID 字符串。
+- 可空字段显式 `| null`；新增字段必须可选，禁止删除字段或修改类型。
+- 列表统一 `PageDTO<T>`；错误统一 `ApiErrorDTO`；DELETE / logout 返回 204；apply / undo / cancel 返回 202 + 对应 Ack DTO。
+- 响应 DTO 不暴露凭据密文、Provider 原始 JSON、操作内部载荷与反向信息。
+
+以下 TypeScript 形态是 `openapi-typescript` 生成结果的阅读版本；后端 Pydantic 模型必须生成相同 schema。
+
+#### 7.11.1 通用 DTO 与枚举
+
+```ts
+type ProviderName = "tmdb" | "bangumi";
+type MediaType = "movie" | "tv" | "anime";
+type EndpointKind = "openlist" | "local";
+type ItemKind = "movie" | "tv" | "season" | "episode";
+type ItemStatus =
+  | "discovered" | "parsed" | "matched" | "planned" | "applied"
+  | "needs_review" | "rejected" | "ignored" | "failed" | "missing";
+type ScanMode = "incremental" | "full";
+type RunKind = "identify";
+type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
+type RunStage = "scan" | "parse" | "scrape" | "done";
+type ChangeSetStatus =
+  | "planned" | "applying" | "partially_applied" | "applied" | "undone" | "failed";
+type ApplyPolicy = "review_all" | "auto";
+type ChangeOpKind = "mkdir" | "rename" | "move" | "upload" | "write_text";
+type ChangeOpStatus = "pending" | "running" | "applied" | "failed" | "skipped";
+type FileRole = "video" | "subtitle" | "nfo" | "poster" | "fanart" | "strm" | "other";
+type HashMode = "off" | "changed" | "all";
+type MetadataTarget = "source" | "mirror" | "both";
+type UrlStrategy = "direct" | "resolver";
+type LogLevel = "debug" | "info" | "warn" | "error";
+
+interface PageDTO<T> {
+  items: T[];
+  page: number;
+  page_size: number;
+  total: number;
+}
+
+interface ApiErrorDTO {
+  code: string;
+  message: string;
+  detail: Record<string, unknown> | null;
+  request_id: string;
+}
+
+interface EndpointRootDTO {
+  endpoint_id: string;
+  root_path: string;
+}
+
+interface RunStatsDTO {
+  scanned: number;
+  processed: number;
+  skipped: number;
+  missing: number;
+  merged: number;
+  parsed: number;
+  matched: number;
+  needs_review: number;
+  rejected: number;
+}
+```
+
+---
+
 ## 8. 服务层与流水线设计
 
 ### 8.1 服务编排
