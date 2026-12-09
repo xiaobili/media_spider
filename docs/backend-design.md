@@ -37,7 +37,7 @@
 | 主键 | 前缀 + ULID 字符串（如 `run_01J...`） |
 | 时间 | UTC ISO 8601 TEXT；文件 mtime 用 epoch 毫秒 |
 | 路径 | 业务层统一使用相对媒体库根路径的 POSIX 逻辑路径 |
-| 读取与写入 | 识别只读；应用通过 `change_ops` 串行写 |
+| 读取与写入 | 识别只读；应用按媒体库 `write_concurrency` 并发写，同一条目内保序 |
 | 变更单与运行 | 解耦，`change_sets` 不绑定 `run_id` |
 | 单条目扫描 | 复用运行模型，`runs.scope_item_id` 限定子树 |
 | Provider 缓存 | 新增 `provider_cache` 表，TTL 默认 7 天 |
@@ -127,7 +127,7 @@ flowchart LR
 单进程内有两个并发域：
 
 1. **HTTP 域**：FastAPI 请求处理，短事务，只做查询、配置、变更单编辑与任务入队。
-2. **任务域**：一个 asyncio worker 顺序消费 `runs`；同一媒体库的运行与应用互斥。
+2. **任务域**：一个 asyncio worker 顺序消费 `runs`；同一媒体库的运行与应用互斥。应用阶段按 `write_concurrency` 在条目之间并发，条目内保持顺序。
 
 ### 2.2 分层与依赖方向
 
@@ -486,9 +486,9 @@ change_op: pending → running → applied
                          └──→ skipped
 ```
 
-- 应用按操作逐个提交；每个 `applied` 操作立即写入 `inverse_json` 与 `applied_at`。
+- 应用按条目并发调度，同一条目内的操作仍按 8.6.1 顺序执行；每个操作独立提交，`applied` 后立即写入 `inverse_json` 与 `applied_at`。同一变更单允许多个 `running` 操作并存（受 `write_concurrency` 限制）。
 - 部分失败时，变更单进入 `partially_applied`；未执行操作保持 `pending`。
-- 撤销按逆序执行；只处理仍处于已知状态的操作。
+- 撤销在同一条目内按逆序执行，条目之间按同一 `write_concurrency` 并发；只处理仍处于已知状态的操作。
 
 ### 5.5 标识、时间与路径
 
@@ -1598,9 +1598,12 @@ Bangumi：
 5. 生成并写入 STRM。
 6. 更新条目状态、源路径、文件路径与统计。
 
+条目之间按 `write_concurrency` 并发；同一条目内严格按上述顺序执行。
+
 #### 8.6.2 事务与幂等
 
-- 每个操作独立短事务：`running` → 执行 I/O → `applied` + `inverse_json` + `applied_at`。
+- 每个操作独立短事务：`pending` → `running`（CAS）→ 执行 I/O → `applied` + `inverse_json` + `applied_at`；并发执行时 CAS 防止重复执行。
+- 并发上限：实际并发 = `min(library.write_concurrency, 端点并发上限)`；媒体库设置超过端点上限时按端点上限截断并记录警告。
 - 操作失败 → `failed` + error；不阻塞同变更单其他条目；变更单最终 `partially_applied`。
 - 幂等判断：
   - `rename` / `move`：目标存在且源不存在 → 视为已完成。
@@ -1644,7 +1647,7 @@ M0 结论：
 
 #### 8.6.5 撤销
 
-- 逆序执行。
+- 同一条目内逆序执行；条目之间按 `write_concurrency` 并发。
 - 只撤销仍处于已知状态的操作：
   - 目标存在且源不存在 → 可逆；
   - 覆盖写 → 从备份恢复；
@@ -1743,6 +1746,7 @@ class EndpointCapabilities:
 - 操作：列目录、get、mkdir、rename、move、copy、remove、流式上传、表单上传、播放地址解析。
 - 请求：
   - 每个端点独立并发上限（默认 4）。
+  - 该上限同时作为媒体库 `write_concurrency` 的实际封顶值；`write_concurrency` 超过时按此值截断。
   - 429 / 5xx 指数退避，最多 3 次；4xx 不重试。
   - 检查业务 `code`，不能只看 HTTP 200。
 - 上传：
@@ -1832,8 +1836,9 @@ class ScrapeProvider(Protocol):
 - `library_locks: dict[library_id, asyncio.Lock]`：
   - 同一媒体库的识别运行与应用互斥；
   - 全局运行数 ≤ 1（MVP）。
-- `endpoint_locks`：同一端点的写操作低并发；OpenList 默认串行。
-- Provider 信号量独立于端点锁。
+- `library_write_semaphores: dict[library_id, asyncio.Semaphore]`：应用 / 撤销时在条目之间限制并发，容量 = `min(library.write_concurrency, endpoint.concurrency_limit)`，默认 4。
+- 端点读请求仍受各自并发上限约束；写操作不再使用 OpenList 默认的串行端点锁。
+- Provider 信号量独立于端点锁与写并发。
 
 ### 11.3 SSE 事件总线
 
@@ -2061,7 +2066,7 @@ stdout JSON：
 
 **应用 / 撤销**
 
-- 顺序执行、按操作提交、逆序撤销。
+- 条目之间按 `write_concurrency` 并发、同一条目内保序、按操作提交、条目内逆序撤销。
 - 部分失败 → `partially_applied`。
 - 幂等：重复应用不重复写。
 - 中断恢复：`running` 操作重新预检。
@@ -2100,7 +2105,7 @@ stdout JSON：
 | 解析 | 纯 CPU；按需；黄金语料回归 |
 | 刮削 | Provider 缓存；并发上限；熔断 |
 | 计划 | 只读 DB 快照；操作批量插入 |
-| 应用 | 端点写操作低并发；每操作提交 |
+| 应用 | 按媒体库 `write_concurrency` 并发；每操作独立事务；端点上限封顶 |
 | DB | WAL；索引；短事务；避免长事务 |
 | JSON | 单字段上限（metadata 1 MB、raw 256 KB、日志 context 32 KB） |
 | 列表 | 分页；默认 50；上限 200 |
@@ -2240,12 +2245,13 @@ services:
 | BADR-004 | SQLAlchemy async + aiosqlite | 与 FastAPI 异步一致；单写者下简单可靠 |
 | BADR-005 | `change_sets` 不绑定 `run_id` | 计划按当前条目快照生成；支持多次识别后统一计划 |
 | BADR-006 | 新增 `provider_cache` 表 | 搜索 / 详情 / 季缓存有独立 TTL 与失效策略 |
-| BADR-007 | MVP 全局单运行 | 避免 SQLite 写竞争与 OpenList 并发写风险；后续按库串行 |
+| BADR-007 | MVP 全局单运行 | 识别运行仍全局单运行；写操作由媒体库 `write_concurrency` 限流，避免 SQLite 与端点过载 |
 | BADR-008 | `missing` 软删除 | 保留审计 / 撤销链路；避免误删记录 |
 | BADR-009 | 每个操作独立提交并写 inverse | 进程崩溃后可恢复 / 撤销；减少长事务 |
 | BADR-010 | 外部重命名按内容键一对一合并 | 避免重复条目与重复刮削；有歧义不合并 |
 | BADR-011 | 服务端 session + CSRF | 单用户内网；可撤销会话；不引入 JWT 复杂度 |
 | BADR-012 | 单条目扫描复用 run + `scope_item_id` | 统一进度 / 日志 / SSE；范围隔离简单 |
+| BADR-013 | 写并发由媒体库 `write_concurrency` 控制 | 取代全局串行应用；同一条目保序，实际并发受端点上限封顶 |
 
 ---
 
