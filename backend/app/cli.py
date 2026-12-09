@@ -16,6 +16,7 @@ from app.core.paths import normalize_logical_path
 from app.db.migrate import upgrade_to_head
 from app.db.models import Endpoint, Library, ProviderConfig, Run
 from app.db.session import Database
+from app.services import changeset_service
 from app.services.run_service import TERMINAL_STATUSES, create_run
 from app.workers.runner import Runner
 
@@ -206,6 +207,58 @@ async def _provider_set(
                 row.credentials_enc = encrypted
             await db.commit()
             return {"provider": provider, "configured": True}
+    finally:
+        await database.dispose()
+
+
+@app.command()
+def plan(
+    library: str = typer.Option(..., help="Library id"),
+    items: str | None = typer.Option(
+        None, help="Comma separated top-level item ids"
+    ),
+) -> None:
+    """Generate a change set for identified items."""
+    item_ids = (
+        [item.strip() for item in items.split(",") if item.strip()]
+        if items
+        else None
+    )
+    try:
+        result = asyncio.run(_plan_command(library, item_ids))
+    except AppError as exc:
+        _abort(exc)
+    typer.echo(json.dumps(result, ensure_ascii=False))
+
+
+async def _plan_command(
+    library_id: str, item_ids: list[str] | None
+) -> dict[str, Any]:
+    settings = _settings()
+    database, _ = await _prepare(settings)
+    try:
+        async with database.session_factory() as db:
+            changeset = await changeset_service.create_changeset(
+                db, library_id=library_id, item_ids=item_ids
+            )
+            operations = await changeset_service.get_operations(db, changeset.id)
+            return {
+                "id": changeset.id,
+                "status": changeset.status,
+                "stats": changeset.stats_json,
+                "operations": [
+                    {
+                        "id": operation.id,
+                        "kind": operation.kind,
+                        "role": operation.role,
+                        "source_path": operation.source_path,
+                        "target_path": operation.target_path,
+                        "status": operation.status,
+                        "error": operation.error,
+                    }
+                    for operation in operations
+                ],
+            }
     finally:
         await database.dispose()
 

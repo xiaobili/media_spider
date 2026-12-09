@@ -113,6 +113,498 @@
         "title": "CandidateDTO",
         "type": "object"
       },
+      "ChangeOpDTO": {
+        "properties": {
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied At"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Id"
+          },
+          "kind": {
+            "enum": [
+              "mkdir",
+              "rename",
+              "move",
+              "upload",
+              "write_text"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "video",
+                  "subtitle",
+                  "nfo",
+                  "poster",
+                  "fanart",
+                  "strm",
+                  "other",
+                  "movie_nfo",
+                  "episode_nfo",
+                  "tvshow_nfo"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "source_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Path"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "applied",
+              "failed",
+              "skipped"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Path"
+          }
+        },
+        "required": [
+          "id",
+          "item_id",
+          "kind",
+          "role",
+          "source_path",
+          "target_path",
+          "confidence",
+          "reason",
+          "status",
+          "error",
+          "applied_at"
+        ],
+        "title": "ChangeOpDTO",
+        "type": "object"
+      },
+      "ChangeOpUpdateDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Path"
+          }
+        },
+        "title": "ChangeOpUpdateDTO",
+        "type": "object"
+      },
+      "ChangeSetCreateDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "item_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Ids"
+          },
+          "library_id": {
+            "title": "Library Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library_id"
+        ],
+        "title": "ChangeSetCreateDTO",
+        "type": "object"
+      },
+      "ChangeSetDTO": {
+        "properties": {
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied At"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "library_id": {
+            "title": "Library Id",
+            "type": "string"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOpDTO"
+            },
+            "title": "Operations",
+            "type": "array"
+          },
+          "policy": {
+            "enum": [
+              "review_all",
+              "auto"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ChangeSetStatsDTO"
+          },
+          "status": {
+            "enum": [
+              "planned",
+              "applying",
+              "partially_applied",
+              "applied",
+              "undone",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "undone_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undone At"
+          }
+        },
+        "required": [
+          "id",
+          "library_id",
+          "status",
+          "policy",
+          "stats",
+          "created_at",
+          "applied_at",
+          "undone_at",
+          "operations"
+        ],
+        "title": "ChangeSetDTO",
+        "type": "object"
+      },
+      "ChangeSetStatsDTO": {
+        "properties": {
+          "auto": {
+            "title": "Auto",
+            "type": "integer"
+          },
+          "items": {
+            "title": "Items",
+            "type": "integer"
+          },
+          "ops": {
+            "title": "Ops",
+            "type": "integer"
+          },
+          "review": {
+            "title": "Review",
+            "type": "integer"
+          },
+          "selected": {
+            "title": "Selected",
+            "type": "integer"
+          },
+          "skipped_noop": {
+            "title": "Skipped Noop",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "selected",
+          "items",
+          "ops",
+          "skipped_noop",
+          "auto",
+          "review"
+        ],
+        "title": "ChangeSetStatsDTO",
+        "type": "object"
+      },
+      "ChangeSetSummaryDTO": {
+        "properties": {
+          "applied_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied At"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "library_id": {
+            "title": "Library Id",
+            "type": "string"
+          },
+          "policy": {
+            "enum": [
+              "review_all",
+              "auto"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ChangeSetStatsDTO"
+          },
+          "status": {
+            "enum": [
+              "planned",
+              "applying",
+              "partially_applied",
+              "applied",
+              "undone",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "undone_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undone At"
+          }
+        },
+        "required": [
+          "id",
+          "library_id",
+          "status",
+          "policy",
+          "stats",
+          "created_at",
+          "applied_at",
+          "undone_at"
+        ],
+        "title": "ChangeSetSummaryDTO",
+        "type": "object"
+      },
+      "CleanupSettingsDTO": {
+        "properties": {
+          "backup_retention_bytes": {
+            "title": "Backup Retention Bytes",
+            "type": "integer"
+          },
+          "backup_retention_days": {
+            "title": "Backup Retention Days",
+            "type": "integer"
+          },
+          "log_retention_runs": {
+            "title": "Log Retention Runs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "log_retention_runs",
+          "backup_retention_days",
+          "backup_retention_bytes"
+        ],
+        "title": "CleanupSettingsDTO",
+        "type": "object"
+      },
+      "EmbyLibraryMappingDTO": {
+        "properties": {
+          "emby_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emby Item Id"
+          },
+          "emby_library": {
+            "title": "Emby Library",
+            "type": "string"
+          },
+          "library_id": {
+            "title": "Library Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library_id",
+          "emby_library",
+          "emby_item_id"
+        ],
+        "title": "EmbyLibraryMappingDTO",
+        "type": "object"
+      },
+      "EmbySettingsDTO": {
+        "properties": {
+          "api_key_configured": {
+            "title": "Api Key Configured",
+            "type": "boolean"
+          },
+          "api_key_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key Masked"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "library_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/EmbyLibraryMappingDTO"
+            },
+            "title": "Library Mappings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_url",
+          "api_key_configured",
+          "api_key_masked",
+          "library_mappings"
+        ],
+        "title": "EmbySettingsDTO",
+        "type": "object"
+      },
       "EndpointCapabilitiesDTO": {
         "properties": {
           "concurrency_limit": {
@@ -458,6 +950,34 @@
           }
         },
         "title": "EndpointUpdateDTO",
+        "type": "object"
+      },
+      "GeneralSettingsDTO": {
+        "properties": {
+          "cleanup": {
+            "$ref": "#/components/schemas/CleanupSettingsDTO"
+          },
+          "log_level": {
+            "enum": [
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "title": "Log Level",
+            "type": "string"
+          },
+          "tz": {
+            "title": "Tz",
+            "type": "string"
+          }
+        },
+        "required": [
+          "log_level",
+          "tz",
+          "cleanup"
+        ],
+        "title": "GeneralSettingsDTO",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -1669,6 +2189,122 @@
         "title": "MeDTO",
         "type": "object"
       },
+      "NamingTemplateDTO": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "is_default": {
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "media_type": {
+            "enum": [
+              "movie",
+              "tv",
+              "anime"
+            ],
+            "title": "Media Type",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "template": {
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "media_type",
+          "template",
+          "is_default"
+        ],
+        "title": "NamingTemplateDTO",
+        "type": "object"
+      },
+      "NamingTemplateUpsertDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "is_default": {
+            "default": false,
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "media_type": {
+            "enum": [
+              "movie",
+              "tv",
+              "anime"
+            ],
+            "title": "Media Type",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "template": {
+            "minLength": 1,
+            "title": "Template",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "media_type",
+          "template"
+        ],
+        "title": "NamingTemplateUpsertDTO",
+        "type": "object"
+      },
+      "PageDTO_ChangeSetSummaryDTO_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetSummaryDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "page",
+          "page_size",
+          "total"
+        ],
+        "title": "PageDTO[ChangeSetSummaryDTO]",
+        "type": "object"
+      },
       "PageDTO_EndpointDTO_": {
         "properties": {
           "items": {
@@ -1791,6 +2427,50 @@
           "total"
         ],
         "title": "PageDTO[RunDTO]",
+        "type": "object"
+      },
+      "ProviderConfigDTO": {
+        "properties": {
+          "credentials_configured": {
+            "title": "Credentials Configured",
+            "type": "boolean"
+          },
+          "credentials_masked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentials Masked"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "tmdb",
+              "bangumi"
+            ],
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "enabled",
+          "priority",
+          "credentials_configured",
+          "credentials_masked"
+        ],
+        "title": "ProviderConfigDTO",
         "type": "object"
       },
       "RunAcceptedDTO": {
@@ -2143,6 +2823,38 @@
         "title": "ScanOptionsDTO",
         "type": "object"
       },
+      "SettingsDTO": {
+        "properties": {
+          "emby": {
+            "$ref": "#/components/schemas/EmbySettingsDTO"
+          },
+          "general": {
+            "$ref": "#/components/schemas/GeneralSettingsDTO"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderConfigDTO"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/NamingTemplateDTO"
+            },
+            "title": "Templates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "general",
+          "providers",
+          "templates",
+          "emby"
+        ],
+        "title": "SettingsDTO",
+        "type": "object"
+      },
       "SetupRequestDTO": {
         "additionalProperties": false,
         "properties": {
@@ -2392,6 +3104,247 @@
         "summary": "Setup",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/api/changesets": {
+      "get": {
+        "operationId": "list_changesets_api_changesets_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "library_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Library Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "planned",
+                      "applying",
+                      "partially_applied",
+                      "applied",
+                      "undone",
+                      "failed"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageDTO_ChangeSetSummaryDTO_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Changesets",
+        "tags": [
+          "changesets"
+        ]
+      },
+      "post": {
+        "operationId": "create_changeset_api_changesets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSetCreateDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Changeset",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/changesets/{changeset_id}": {
+      "get": {
+        "operationId": "get_changeset_api_changesets__changeset_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Changeset",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/changesets/{changeset_id}/operations/{operation_id}": {
+      "patch": {
+        "operationId": "update_operation_api_changesets__changeset_id__operations__operation_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeOpUpdateDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeOpDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Operation",
+        "tags": [
+          "changesets"
         ]
       }
     },
@@ -3637,6 +4590,76 @@
         "summary": "Run Events",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "operationId": "get_settings_api_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Settings",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/templates": {
+      "put": {
+        "operationId": "put_templates_api_settings_templates_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/NamingTemplateUpsertDTO"
+                },
+                "title": "Payload",
+                "type": "array"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NamingTemplateDTO"
+                  },
+                  "title": "Response Put Templates Api Settings Templates Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Templates",
+        "tags": [
+          "settings"
         ]
       }
     }

@@ -3,6 +3,15 @@
 from typing import Any, cast
 
 from app.api.schemas import (
+    ApplyPolicyLiteral,
+    ChangeOpDTO,
+    ChangeOpKindLiteral,
+    ChangeOpRoleLiteral,
+    ChangeOpStatusLiteral,
+    ChangeSetDTO,
+    ChangeSetStatsDTO,
+    ChangeSetStatusLiteral,
+    ChangeSetSummaryDTO,
     RunAcceptedDTO,
     RunDTO,
     RunKindLiteral,
@@ -11,7 +20,7 @@ from app.api.schemas import (
     RunStatusLiteral,
     ScanModeLiteral,
 )
-from app.db.models import Run
+from app.db.models import ChangeOp, ChangeSet, Run
 
 _STAT_KEYS = (
     "scanned",
@@ -55,4 +64,57 @@ def run_accepted(run: Run) -> RunAcceptedDTO:
         scan_mode=cast(ScanModeLiteral, run.scan_mode),
         scope_item_id=run.scope_item_id,
         events_url=f"/api/runs/{run.id}/events",
+    )
+
+
+def changeset_stats(raw: dict[str, Any] | None) -> ChangeSetStatsDTO:
+    data = raw or {}
+    return ChangeSetStatsDTO(
+        selected=int(data.get("selected", 0) or 0),
+        items=int(data.get("items", 0) or 0),
+        ops=int(data.get("ops", 0) or 0),
+        skipped_noop=int(data.get("skipped_noop", 0) or 0),
+        auto=int(data.get("auto", 0) or 0),
+        review=int(data.get("review", 0) or 0),
+    )
+
+
+def change_op_to_dto(operation: ChangeOp) -> ChangeOpDTO:
+    payload = operation.payload_json or {}
+    reason = payload.get("reason")
+    return ChangeOpDTO(
+        id=operation.id,
+        item_id=operation.item_id,
+        kind=cast(ChangeOpKindLiteral, operation.kind),
+        role=cast(ChangeOpRoleLiteral, operation.role) if operation.role else None,
+        source_path=operation.source_path,
+        target_path=operation.target_path,
+        confidence=operation.confidence,
+        reason=reason if isinstance(reason, str) else None,
+        status=cast(ChangeOpStatusLiteral, operation.status),
+        error=operation.error,
+        applied_at=operation.applied_at,
+    )
+
+
+def changeset_summary_to_dto(changeset: ChangeSet) -> ChangeSetSummaryDTO:
+    return ChangeSetSummaryDTO(
+        id=changeset.id,
+        library_id=changeset.library_id,
+        status=cast(ChangeSetStatusLiteral, changeset.status),
+        policy=cast(ApplyPolicyLiteral, changeset.policy),
+        stats=changeset_stats(changeset.stats_json),
+        created_at=changeset.created_at,
+        applied_at=changeset.applied_at,
+        undone_at=changeset.undone_at,
+    )
+
+
+def changeset_to_dto(
+    changeset: ChangeSet, operations: list[ChangeOp]
+) -> ChangeSetDTO:
+    summary = changeset_summary_to_dto(changeset)
+    return ChangeSetDTO(
+        **summary.model_dump(),
+        operations=[change_op_to_dto(operation) for operation in operations],
     )

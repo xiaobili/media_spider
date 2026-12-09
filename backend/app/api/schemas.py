@@ -475,3 +475,136 @@ class ItemMatchDTO(BaseModel):
 
     provider: ProviderNameLiteral
     provider_id: str = Field(min_length=1)
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+LogLevelLiteral = Literal["debug", "info", "warn", "error"]
+
+
+class CleanupSettingsDTO(BaseModel):
+    log_retention_runs: int
+    backup_retention_days: int
+    backup_retention_bytes: int
+
+
+class GeneralSettingsDTO(BaseModel):
+    log_level: LogLevelLiteral
+    tz: str
+    cleanup: CleanupSettingsDTO
+
+
+class ProviderConfigDTO(BaseModel):
+    provider: ProviderNameLiteral
+    enabled: bool
+    priority: int
+    credentials_configured: bool
+    credentials_masked: str | None
+
+
+class NamingTemplateDTO(BaseModel):
+    id: str
+    name: str
+    media_type: MediaTypeLiteral
+    template: str
+    is_default: bool
+
+
+class NamingTemplateUpsertDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = None
+    name: str = Field(min_length=1)
+    media_type: MediaTypeLiteral
+    template: str = Field(min_length=1)
+    is_default: bool = False
+
+
+class EmbyLibraryMappingDTO(BaseModel):
+    library_id: str
+    emby_library: str
+    emby_item_id: str | None
+
+
+class EmbySettingsDTO(BaseModel):
+    base_url: str | None
+    api_key_configured: bool
+    api_key_masked: str | None
+    library_mappings: list[EmbyLibraryMappingDTO]
+
+
+class SettingsDTO(BaseModel):
+    general: GeneralSettingsDTO
+    providers: list[ProviderConfigDTO]
+    templates: list[NamingTemplateDTO]
+    emby: EmbySettingsDTO
+
+
+# ---------------------------------------------------------------------------
+# Change sets
+# ---------------------------------------------------------------------------
+
+ChangeSetStatusLiteral = Literal[
+    "planned", "applying", "partially_applied", "applied", "undone", "failed"
+]
+ChangeOpStatusLiteral = Literal["pending", "running", "applied", "failed", "skipped"]
+ChangeOpKindLiteral = Literal["mkdir", "rename", "move", "upload", "write_text"]
+
+
+class ChangeSetStatsDTO(BaseModel):
+    selected: int
+    items: int
+    ops: int
+    skipped_noop: int
+    auto: int
+    review: int
+
+
+class ChangeOpDTO(BaseModel):
+    id: str
+    item_id: str | None
+    kind: ChangeOpKindLiteral
+    role: ChangeOpRoleLiteral | None
+    source_path: str | None
+    target_path: str | None
+    confidence: int | None
+    reason: str | None
+    status: ChangeOpStatusLiteral
+    error: str | None
+    applied_at: str | None
+
+
+class ChangeSetSummaryDTO(BaseModel):
+    id: str
+    library_id: str
+    status: ChangeSetStatusLiteral
+    policy: ApplyPolicyLiteral
+    stats: ChangeSetStatsDTO
+    created_at: str
+    applied_at: str | None
+    undone_at: str | None
+
+
+class ChangeSetDTO(ChangeSetSummaryDTO):
+    operations: list[ChangeOpDTO]
+
+
+class ChangeSetAckDTO(BaseModel):
+    id: str
+    status: Literal["applying", "undoing"]
+
+
+class ChangeSetCreateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    library_id: str
+    item_ids: list[str] | None = None
+
+
+class ChangeOpUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_path: str | None = None
+    enabled: bool | None = None

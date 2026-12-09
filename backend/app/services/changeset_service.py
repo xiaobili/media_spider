@@ -1,0 +1,240 @@
+"""Change set creation, persistence and operation editing."""
+
+from collections.abc import Sequence
+from dataclasses import replace
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import (
+    AppError,
+    ErrorCode,
+    NotFoundError,
+    PreflightError,
+    ValidationError,
+)
+from app.core.paths import normalize_logical_path
+from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile
+from app.domain.enums import ChangeSetStatus, OpKind, OpStatus
+from app.pipeline.planner import OperationDraft, Planner
+from app.services import naming_service
+from app.services.endpoint_service import build_adapter
+
+
+def _stats(
+    operations: Sequence[ChangeOp | OperationDraft],
+    *,
+    items: int,
+    skipped_noop: int,
+) -> dict[str, int]:
+    pending = sum(1 for op in operations if op.status == OpStatus.PENDING.value)
+    return {
+        "selected": pending,
+        "items": items,
+        "ops": len(operations),
+        "skipped_noop": skipped_noop,
+        "auto": 0,
+        "review": pending,
+    }
+
+
+async def create_changeset(
+    db: AsyncSession, *, library_id: str, item_ids: Sequence[str] | None = None
+) -> ChangeSet:
+    library = await db.get(Library, library_id)
+    if library is None:
+        raise NotFoundError("媒体库不存在")
+    endpoint = await db.get(Endpoint, library.endpoint_id)
+    if endpoint is None:
+        raise NotFoundError("端点不存在")
+
+    template = await naming_service.resolve_template(db, library)
+    adapter = build_adapter(endpoint)
+    planner = Planner(db, library, endpoint, adapter, template)
+    draft = await planner.plan(item_ids)
+    operations = await planner.preflight(draft.operations)
+
+    pending_file_targets = {
+        op.target_path
+        for op in operations
+        if op.status == OpStatus.PENDING.value and op.kind != OpKind.MKDIR.value
+    }
+    operations = [
+        op
+        for op in operations
+        if not (
+            op.kind == OpKind.MKDIR.value
+            and op.status == OpStatus.PENDING.value
+            and not any(
+                target is not None
+                and (target.rpartition("/")[0] or "/") == op.target_path
+                for target in pending_file_targets
+            )
+        )
+    ]
+
+    pending = [op for op in operations if op.status == OpStatus.PENDING.value]
+    failed = [op for op in operations if op.status == OpStatus.FAILED.value]
+    skipped = [op for op in operations if op.status == OpStatus.SKIPPED.value]
+    if not pending:
+        if failed:
+            raise PreflightError(
+                "所有操作均未通过预检",
+                detail={"failed": len(failed), "reasons": [op.error for op in failed[:5]]},
+            )
+        raise AppError(code=ErrorCode.NO_CHANGES, message="没有需要执行的变更")
+
+    stats = _stats(
+        operations,
+        items=len(draft.top_item_ids),
+        skipped_noop=draft.skipped_noop + len(skipped),
+    )
+    changeset = ChangeSet(
+        library_id=library.id,
+        status=ChangeSetStatus.PLANNED.value,
+        policy=library.apply_policy,
+        stats_json=stats,
+    )
+    db.add(changeset)
+    await db.flush()
+
+    for operation in operations:
+        payload = dict(operation.payload)
+        payload["reason"] = operation.reason
+        payload.setdefault("enabled", operation.status != OpStatus.SKIPPED.value)
+        db.add(
+            ChangeOp(
+                changeset_id=changeset.id,
+                item_id=operation.item_id,
+                kind=operation.kind,
+                role=operation.role,
+                source_path=operation.source_path,
+                target_path=operation.target_path,
+                payload_json=payload,
+                confidence=operation.confidence,
+                status=operation.status,
+                error=operation.error,
+            )
+        )
+    await db.commit()
+    return changeset
+
+
+async def get_changeset(db: AsyncSession, changeset_id: str) -> ChangeSet:
+    changeset = await db.get(ChangeSet, changeset_id)
+    if changeset is None:
+        raise NotFoundError("变更单不存在")
+    return changeset
+
+
+async def get_operations(db: AsyncSession, changeset_id: str) -> list[ChangeOp]:
+    return list(
+        await db.scalars(
+            select(ChangeOp)
+            .where(ChangeOp.changeset_id == changeset_id)
+            .order_by(ChangeOp.created_at, ChangeOp.id)
+        )
+    )
+
+
+async def _operation_draft(
+    db: AsyncSession, operation: ChangeOp
+) -> OperationDraft:
+    source_size: int | None = None
+    source_mtime_ms: int | None = None
+    if operation.source_path is not None and operation.item_id is not None:
+        media_file = await db.scalar(
+            select(MediaFile).where(
+                MediaFile.item_id == operation.item_id,
+                MediaFile.path == operation.source_path,
+            )
+        )
+        if media_file is not None:
+            source_size = media_file.size
+            source_mtime_ms = media_file.mtime_ms
+    payload = operation.payload_json or {}
+    return OperationDraft(
+        kind=operation.kind,
+        item_id=operation.item_id,
+        role=operation.role,
+        source_path=operation.source_path,
+        target_path=operation.target_path,
+        payload=payload,
+        confidence=operation.confidence,
+        reason=payload.get("reason"),
+        status=operation.status,
+        error=operation.error,
+        source_size=source_size,
+        source_mtime_ms=source_mtime_ms,
+    )
+
+
+async def update_operation(
+    db: AsyncSession,
+    *,
+    changeset_id: str,
+    operation_id: str,
+    target_path: str | None = None,
+    target_provided: bool = False,
+    enabled: bool | None = None,
+) -> ChangeOp:
+    changeset = await get_changeset(db, changeset_id)
+    if changeset.status != ChangeSetStatus.PLANNED.value:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="当前变更单状态不允许编辑操作",
+        )
+    operation = await db.get(ChangeOp, operation_id)
+    if operation is None or operation.changeset_id != changeset_id:
+        raise NotFoundError("变更操作不存在")
+
+    library = await db.get(Library, changeset.library_id)
+    if library is None:
+        raise NotFoundError("媒体库不存在")
+    endpoint = await db.get(Endpoint, library.endpoint_id)
+    if endpoint is None:
+        raise NotFoundError("端点不存在")
+
+    if target_provided:
+        if target_path is None:
+            raise ValidationError("target_path 不能为空")
+        try:
+            operation.target_path = normalize_logical_path(target_path)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        if operation.kind in (OpKind.RENAME.value, OpKind.MOVE.value):
+            source_dir = (operation.source_path or "").rpartition("/")[0] or "/"
+            target_dir = operation.target_path.rpartition("/")[0] or "/"
+            operation.kind = (
+                OpKind.RENAME.value
+                if source_dir == target_dir
+                else OpKind.MOVE.value
+            )
+
+    payload = dict(operation.payload_json or {})
+    current_enabled = bool(payload.get("enabled", operation.status != OpStatus.SKIPPED.value))
+    if enabled is not None:
+        current_enabled = enabled
+    payload["enabled"] = current_enabled
+    operation.payload_json = payload
+
+    if not current_enabled:
+        operation.status = OpStatus.SKIPPED.value
+        operation.error = None
+    else:
+        operation.status = OpStatus.PENDING.value
+        operation.error = None
+        adapter = build_adapter(endpoint)
+        planner = Planner(db, library, endpoint, adapter, "")
+        draft = await _operation_draft(db, operation)
+        checked = await planner.preflight([replace(draft, status=OpStatus.PENDING.value)])
+        result = checked[0]
+        operation.status = result.status
+        operation.error = result.error
+
+    operations = await get_operations(db, changeset_id)
+    items = int((changeset.stats_json or {}).get("items", 0))
+    skipped_noop = int((changeset.stats_json or {}).get("skipped_noop", 0))
+    changeset.stats_json = _stats(operations, items=items, skipped_noop=skipped_noop)
+    await db.commit()
+    return operation

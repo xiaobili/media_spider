@@ -14,12 +14,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
 from app.api.auth import router as auth_router
+from app.api.changesets import router as changesets_router
 from app.api.endpoints import router as endpoints_router
 from app.api.health import router as health_router
 from app.api.items import router as items_router
 from app.api.libraries import router as libraries_router
 from app.api.runs import router as runs_router
 from app.api.schemas import ApiErrorDTO
+from app.api.settings import router as settings_router
 from app.core.config import Settings
 from app.core.crypto import load_or_create_secret_key
 from app.core.errors import AppError, ErrorCode
@@ -28,6 +30,7 @@ from app.core.rate_limit import SlidingWindowLimiter
 from app.db.migrate import upgrade_to_head
 from app.db.session import Database
 from app.services.auth_service import bootstrap_admin
+from app.services.naming_service import ensure_default_templates
 from app.services.run_service import recover_interrupted_runs
 from app.workers.events import EventBus
 from app.workers.runner import Runner
@@ -152,6 +155,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 session, settings.admin_user, settings.admin_password_value
             )
             await recover_interrupted_runs(session)
+            await ensure_default_templates(session)
         runner = Runner(
             app.state.database, secret=app.state.secret_key, events=app.state.events
         )
@@ -190,6 +194,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(libraries_router)
     app.include_router(runs_router)
     app.include_router(items_router)
+    app.include_router(settings_router)
+    app.include_router(changesets_router)
     return app
 
 

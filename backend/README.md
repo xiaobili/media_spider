@@ -1,4 +1,4 @@
-# MediaSpider Backend（P0 + M1a）
+# MediaSpider Backend（P0 + M1a + M1b）
 
 OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQLite → API / SSE / CLI。
 设计与契约以 `../docs/backend-design.md` 为准。
@@ -8,7 +8,9 @@ OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQL
 - **P0**：配置、JSON 日志、SQLite + Alembic、认证 / 会话 / CSRF、健康检查、任务执行器骨架。
 - **M1a**：本地端点扫描（增量 / 全量 / 单条目）、文件名解析（电影 / 剧集 / 动漫）、
   TMDB / Bangumi 刮削、候选打分、运行日志 / SSE、Runs / Items / Match API、CLI。
-- **未实现**：OpenList 端点（M3）、变更单 / 应用 / 撤销（M1b–M2）、NFO / 海报 / STRM / Emby（M4）、
+- **M1b**：Jinja2 命名模板与模板设置、目标态计算、变更单（`change_sets` / `change_ops`）、
+  单部 / 多部选择、空操作剔除、冲突后缀、计划时预检、Changesets API 与 `mediaspider plan`。
+- **未实现**：OpenList 端点（M3）、变更单应用 / 撤销（M2）、NFO / 海报 / STRM / Emby（M4）、
   自动应用阈值（M5）、定时任务（M6）。
 
 ## 快速开始
@@ -41,11 +43,16 @@ uv run mediaspider library-add --name TV --endpoint ep_xxx --root-path /TV --med
 uv run mediaspider provider-set --provider tmdb --api-key "$TMDB_API_KEY"
 uv run mediaspider run --library lib_xxx --scan-mode incremental
 uv run mediaspider run --library lib_xxx --scan-mode full
+uv run mediaspider plan --library lib_xxx
+uv run mediaspider plan --library lib_xxx --items item_aaa,item_bbb
 ```
 
 `run` 会输出最终状态与统计 JSON；无 Provider 密钥时不会崩溃，条目会进入 `needs_review`。
+`plan` 按当前条目快照生成变更单并输出操作列表摘要；全部已是目标态时返回 `NO_CHANGES`。
 
 单条目扫描可通过 API：`POST /api/items/{id}/scan`。
+计划 API：`POST /api/changesets`、`GET /api/changesets`；模板设置：`GET /api/settings`、
+`PUT /api/settings/templates`。
 
 ## 测试与静态检查
 
@@ -60,7 +67,7 @@ uv run pytest
 
 - 解析黄金语料：`tests/golden/filenames/*.yml`；
 - Provider 契约（respx 录制响应）：`tests/contracts/`；
-- 扫描 / 对账 / 落库 / Runner / CLI / M1a 验收：`tests/integration/`；
+- 扫描 / 对账 / 落库 / Runner / 计划 / CLI / M1a / M1b 验收：`tests/integration/`；
 - API 与 OpenAPI 快照：`tests/api/`、`tests/contracts/openapi.json`。
 
 新增解析规则必须补黄金语料；新增 API 必须更新 OpenAPI 快照。
@@ -96,9 +103,10 @@ app/
   core/         配置、日志、错误、加密、路径、ID
   db/           SQLAlchemy 模型、会话、Alembic
   domain/       枚举、值对象、打分
-  pipeline/     scanner / reconciler / parser / scraper
+  domain/       枚举、值对象、打分、命名模板
+  pipeline/     scanner / reconciler / parser / scraper / planner
   providers/    TMDB / Bangumi / 缓存 / 限流
-  services/     认证、端点、媒体库、运行、扫描
+  services/     认证、端点、媒体库、运行、扫描、命名模板、变更单
   workers/      Runner 与 SSE 事件总线
 tests/          unit / api / contracts / integration / golden
 ```
