@@ -1200,7 +1200,8 @@ function renderItem(){
     : '';
   const actions = item.status === 'missing'
     ? `<button class="btn btn-outline" data-action="toggle-ignore" data-id="${item.id}">${icon('x',16)} 忽略条目</button>`
-    : `<button class="btn btn-primary" data-action="rescan-item" data-id="${topId}">${icon('refresh',16)} 重新刮削${item.kind === 'movie' ? '' : '（整部剧）'}</button>
+    : `<button class="btn btn-outline" data-action="scan-item" data-id="${topId}">${icon('folder',16)} ${item.kind === 'movie' ? '扫描本条目' : '扫描全部单集'}</button>
+       <button class="btn btn-primary" data-action="rescan-item" data-id="${topId}">${icon('refresh',16)} 重新刮削${item.kind === 'movie' ? '' : '（整部剧）'}</button>
        <button class="btn btn-outline" data-action="plan-item" data-id="${topId}">${icon('arrowDown',16)} 生成变更单</button>
        <button class="btn btn-outline" data-action="open-match" data-id="${topId}">${icon('search',16)} 手动匹配</button>
        ${item.kind === 'episode' && parent ? `<button class="btn btn-ghost" data-action="go-item" data-id="${parent.id}">${icon('tv',16)} 返回剧集</button>` : ''}
@@ -1259,6 +1260,7 @@ function renderOverview(item){
        <dt>季 / 集</dt><dd class="mono">${new Set(eps.map(e => e.season)).size} 季 · ${eps.length} 集</dd>
        <dt>布局</dt><dd>剧集目录（季结构）</dd>
        <dt>刮削单元</dt><dd>整部剧一次搜索 + 一次剧集详情</dd>
+       <dt>上次扫描</dt><dd>${esc(item.scannedAt || '—')}</dd>
        <dt>解析警告</dt><dd>${v.status==='failed'?'<span style="color:#ff9b9b">年份与候选不匹配，建议人工确认</span>':'无'}</dd>`
     : `<dt>原始文件名</dt><dd class="mono" style="font-size:11px">${esc(item.source.split('/').pop())}</dd>
        <dt>解析标题</dt><dd>${esc(item.title)}</dd>
@@ -1266,6 +1268,7 @@ function renderOverview(item){
        <dt>年份</dt><dd class="mono">${item.year}</dd>
        <dt>季 / 集</dt><dd class="mono">${item.kind==='episode'?episodeLabel(item):'—'}</dd>
        <dt>布局</dt><dd>${item.kind==='episode'?'季结构':'电影目录'}</dd>
+       <dt>上次扫描</dt><dd>${esc(item.scannedAt || '—')}</dd>
        <dt>解析警告</dt><dd>${item.status==='failed'?'<span style="color:#ff9b9b">年份与候选不匹配，建议人工确认</span>':'无'}</dd>`;
   return `<div class="detail-grid">
     <section class="panel"><div class="panel-head"><h2 class="h3">解析结果</h2><button class="link-btn" data-action="copy-text" data-copy="${esc(item.source)}">${icon('copy',14)} 复制路径</button></div>
@@ -1732,12 +1735,13 @@ function scanItem(id){
   const target = item.kind === 'episode' ? itemOf(item.parentId) : item;
   if (!target) return;
   const files = target.kind === 'series' ? seriesEpisodes(target) : [target];
-  progressDialog(target.kind === 'series' ? '扫描整部剧' : '扫描本条目', [
+  progressDialog(target.kind === 'series' ? '扫描全部单集' : '扫描本条目', [
     `读取${target.kind === 'series' ? '剧集目录与单集' : '源文件'}（${files.length} 个）…`,
     '对比新增 / 修改 / 删除 / 外部重命名…',
     '未变化文件跳过解析与刮削…'
   ], 1200, () => {
     files.forEach(f => { f.scannedAt = '刚刚'; });
+    target.scannedAt = '刚刚';
     toast(`扫描完成：检查 ${files.length} 个文件，未发现变化；已跳过解析与刮削。`, 'info');
     render();
   });
@@ -2338,6 +2342,7 @@ document.addEventListener('click', event => {
     case 'close-drawer-backdrop': if (event.target.classList.contains('drawer-backdrop')) closeModal(); break;
     case 'item-tab': state.itemTab=actionEl.dataset.tab; render(); break;
     case 'preview-tab': state.previewTab=actionEl.dataset.tab; render(); break;
+    case 'scan-item': state.cardMenu=null; scanItem(id || state.itemId); break;
     case 'rescan-item': state.cardMenu=null; rescanItem(id || state.itemId); break;
     case 'open-rename': state.cardMenu=null; if (itemOf(id || state.itemId)?.kind === 'series') { toast('剧集重命名请通过生成变更单。', 'info'); break; } openRename(id || state.itemId); break;
     case 'confirm-rename': confirmRename(actionEl.dataset.id || state.itemId); break;

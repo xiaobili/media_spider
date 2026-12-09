@@ -292,9 +292,10 @@ Override（按 Library + 指纹）
 | `endpoints` | id, name, kind, base_url, root_path, credentials_enc, enabled, created_at |
 | `libraries` | id, name, endpoint_id, root_path, media_type, naming_template_id, provider_priority_json, apply_policy, auto_threshold, review_threshold, scan_options_json, strm_options_json, enabled |
 | `media_items` | id, library_id, parent_id (FK → media_items.id), kind, source_path, parsed_title, year, season, episode_start, episode_end, fingerprint, status, confidence, match_provider, match_id, metadata_json, updated_at |
-| `media_files` | id, item_id, path, role, size, mtime, hash, last_seen_at, missing_since |
+| `media_files` | id, item_id, path, role, size, mtime_ms, hash, last_seen_at, missing_since |
 | `candidates` | id, item_id, provider, provider_id, score, feature_json, raw_json, selected |
-| `runs` | id, library_id, kind, scan_mode, status, stage, stats_json, error, started_at, finished_at |
+| `provider_cache` | id, provider, cache_kind, query_hash, payload_json, fetched_at, expires_at |
+| `runs` | id, library_id, kind, scan_mode, scope_item_id, status, stage, stats_json, error, started_at, finished_at |
 | `run_logs` | id, run_id, level, message, context_json, created_at |
 | `change_sets` | id, library_id, status, policy, stats_json, created_at, applied_at, undone_at |
 | `change_ops` | id, changeset_id, item_id, kind, role, source_path, target_path, payload_json, inverse_json, confidence, status, error, applied_at |
@@ -306,7 +307,7 @@ Override（按 Library + 指纹）
 
 **电视剧与单集的一对多关系**：`media_items.parent_id` 自关联 `media_items.id`（外键，`ON DELETE CASCADE`）。电视剧（`kind=tv`）为父，单集（`kind=episode`）为子；有季结构时以 `kind=season` 作为中间层，即电视剧 1 — N 季、季 1 — N 单集。约束：`season` 的父必须是 `tv`，`episode` 的父可以是 `tv` 或 `season`；删除父条目时级联删除子条目（仅数据库记录，不删除源文件）。刮削候选 `candidates.item_id` 指向刮削单元（电影条目或剧集条目），单集不写候选。
 
-索引：`media_items(library_id, status)`、`media_items(parent_id)`、`media_items(fingerprint)`、`change_ops(changeset_id, status)`、`runs(library_id, started_at)`。
+索引：`media_items(library_id, status)`、`media_items(parent_id)`、`media_items(fingerprint)`、`provider_cache(expires_at)`、`change_ops(changeset_id, status)`、`runs(library_id, started_at)`。
 
 ---
 
@@ -322,6 +323,7 @@ Override（按 Library + 指纹）
 - `incremental`（默认）：完整遍历并做变更对账，但只有新增、修改（指纹变化）与外部重命名合并的条目进入解析与刮削；未变化条目保留原解析、匹配、候选与状态。
 - `full`：遍历并重新解析全部条目，再按 Provider 缓存 / TTL 重新评估刮削；用于首次接入校验、解析规则升级与数据修复。缓存命中时不会重复请求 Provider。
 - 两种模式都执行删除对账与外部重命名合并；增量不跳过列目录，只跳过未变化文件的解析 / 刮削。
+- **单条目扫描**：对单部电影 / 剧集（含其全部单集）执行同一套对账逻辑，范围限定在该条目的子树；默认增量，不遍历整个媒体库，不影响其他条目。
 
 **行为**：
 - 递归列目录（OpenList 分页；本地 `os.scandir`）。
@@ -830,6 +832,8 @@ class MediaEndpoint(Protocol):
 
 ## 10. 后端设计
 
+> 详细的后端实现设计（模块、DDL、API、状态机、错误码、测试与实施顺序）见 [`docs/backend-design.md`](backend-design.md)。
+
 ### 10.1 目录结构
 
 ```
@@ -881,6 +885,7 @@ backend/
 | POST | `/api/changesets/{id}/undo` | 撤销 |
 | GET | `/api/items` | 条目列表（默认仅顶层 `movie` / `tv` 且排除 `missing`；支持 `library_id`、`status`、`kind`、`include_children`） |
 | GET | `/api/items/{id}` | 媒体条目详情（剧集含季 / 单集子条目、解析、候选、特征） |
+| POST | `/api/items/{id}/scan` | 单条目扫描运行（电影 / 剧集；剧集含其全部单集，默认增量） |
 | POST | `/api/items/{id}/match` | 人工指定匹配 |
 | GET | `/api/settings` | 设置（密钥脱敏） |
 | PUT | `/api/settings/providers` | Provider 配置 |
@@ -897,7 +902,7 @@ backend/
 ### 10.3 任务执行器
 
 - 单进程 asyncio 执行器，DB 持久化任务状态。
-- 启动时恢复 / 标记中断任务；同一媒体库的识别运行与应用默认串行，避免识别读到写了一半的目录。
+- 启动时恢复 / 标记中断任务；MVP 全局单运行（同一媒体库的识别运行与应用天然串行），后续可提高为按库串行。
 - 识别运行按扫描 / 解析 / 刮削阶段执行，阶段内按条目 / 刮削单元并发（Provider 请求受 semaphore 限制，文件操作按端点串行或低并发）。
 - `scan_mode=incremental` 时解析 / 刮削只处理变化条目；`scan_mode=full` 时处理全部条目，Provider 缓存仍然生效。
 - 进度写入 DB + 内存事件总线；SSE 订阅者按 `run_id` 接收。
@@ -929,6 +934,7 @@ backend/
 - **适配器**：本地 FS 用临时目录做真集成测试；OpenList 用 respx 模拟，另设需要环境变量的 live smoke test。
 - **扫描对账**：新增 / 修改 / 删除文件后重跑扫描，断言 `media_files`、条目状态与父子层级同步；模拟列目录失败 / OpenList 暂不可见，断言不误标 `missing`。
 - **扫描模式**：增量只处理变化条目、全量处理全部条目；断言 processed / skipped 统计与 Provider 缓存命中。
+- **单条目扫描**：只处理该条目子树，未变化文件跳过；库内其他条目状态不变。
 - **重命名合并**：唯一内容匹配合并为原条目；多候选 / 季集冲突不合并；整目录移动整组更新；合并后不重复刮削。
 - **计划剔除**：无变化文件不产生操作；已应用后重新生成变更单为空；多选剧集时子条目正确展开、未选条目不受影响。
 - **变更单 / 撤销**：状态机测试 + 幂等 / 中断恢复测试；用属性测试生成操作序列。
@@ -955,7 +961,7 @@ backend/
 | **概览** | 媒体库卡片、最近运行、待审条目与变更数、失败告警 |
 | **媒体库列表** | 库名、端点、类型、上次运行、状态 |
 | **媒体库编辑** | 三步：端点 → 路径与类型 → 规则（模板、Provider 优先级、阈值、STRM 落点） |
-| **运行详情** | 扫描模式、阶段时间线、进度、统计、日志、取消 |
+| **运行详情** | 扫描范围、扫描模式、阶段时间线、进度、统计、日志、取消 |
 | **识别结果** | 电影一卡一片；电视剧 / 动漫一卡一剧（剧名、年份、海报、季 / 集数、匹配状态）；单集不独立成卡，进入剧集详情查看；支持勾选单部 / 多部生成变更单 |
 | **变更单审核** | 操作 diff、置信度徽章、筛选、批量选择、逐项编辑、应用、撤销 |
 | **条目详情** | 电影：单片解析、候选、特征、手动匹配、NFO / STRM 预览；电视剧 / 动漫：剧集级信息 + 季 / 单集列表（单集复用剧集匹配） |
@@ -964,6 +970,7 @@ backend/
 ### 11.3 关键交互
 
 - **运行**：提供「增量识别」（默认）与「全量识别」两种模式；增量只处理变化文件，全量重新处理全部条目。点击后立即返回 `run_id`，页面进入实时进度；完成后进入识别结果页，不自动生成变更单。
+- **单条目扫描**：卡片菜单与条目详情提供「扫描本条目」；剧集扫描覆盖其全部单集，默认只处理变化文件，不触发整库遍历。
 - **识别结果展示**：电影按单片卡片展示；电视剧 / 动漫按剧集卡片展示，不显示单集卡片；卡片显示剧名、年份、海报、季 / 集数、匹配状态，点击进入剧集详情查看季与单集。
 - **生成变更单**：识别结果确认后手动触发，可勾选单部 / 多部电影或剧集（默认全部）；剧集自动展开到单集，无变化文件剔除；修正匹配后可按条目重新生成。
 - **审核**：
@@ -1134,5 +1141,6 @@ services:
 15. 在外部重命名一部电影文件（或移动整个剧集目录），重跑识别 → 条目路径更新、无重复卡片、未重新刮削；多候选歧义时回退为删除 + 新增。
 16. 再放入 1 个新视频文件，执行增量识别 → 仅该文件进入解析 / 刮削，其余条目跳过；统计显示 processed / skipped。
 17. 执行全量识别 → 全部条目重新评估，Provider 缓存命中，未过期数据不重复请求。
+18. 在卡片菜单或条目详情对单部剧集执行扫描 → 只检查该剧文件，其他条目不变；无变化时跳过解析与刮削。
 
 **这个切片跑通，才算设计成立。**
