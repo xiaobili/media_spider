@@ -1753,6 +1753,17 @@ SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: 
 
 所有非 2xx JSON 响应统一为 `ApiErrorDTO`；204 与 302 无 body。
 
+#### 7.11.5 生成与校验
+
+- DTO 模型集中在 `app/api/schemas.py`；请求 DTO 命名 `*CreateDTO` / `*UpdateDTO`，响应 DTO 命名 `*DTO`。
+- 数据库映射的响应 DTO 使用 `ConfigDict(from_attributes=True)`；请求 DTO 使用 `extra="forbid"`。
+- 每个路由必须声明 `response_model`；禁止返回裸 `dict` 或动态拼装的 JSON。
+- OpenAPI 快照：`tests/contracts/openapi.json`；`tests/contracts/test_openapi_snapshot.py` 重新生成并比较，漂移即 CI 失败。
+- 路由映射测试：`tests/contracts/test_response_models.py` 断言每个路由的 `response_model` 与本表 7.11.4 一致。
+- 前端：`npm run gen:api` 用 `openapi-typescript` 生成 `src/api/schema.d.ts`；生成文件提交到仓库，CI 检查其未过期。
+- 版本策略：只新增可选字段；删除字段、修改类型或改变可空性需要显式版本升级。
+- 错误：所有 `AppError` 统一转为 `ApiErrorDTO`；不得返回临时错误对象。
+
 ---
 
 ## 8. 服务层与流水线设计

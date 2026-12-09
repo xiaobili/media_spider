@@ -897,9 +897,9 @@ backend/
 
 约定：
 - 统一分页 `?page=1&page_size=50`。
-- 错误响应：`{ "code": "...", "message": "...", "detail": {...} }`。
+- 错误响应：`{ "code": "...", "message": "...", "detail": {...}, "request_id": "..." }`。
 - 所有变更类接口要求 CSRF（会话模式）或 Bearer Token。
-- OpenAPI 由 FastAPI 生成，前端用 `openapi-typescript` 生成类型。
+- OpenAPI 由 FastAPI 生成；响应 DTO 契约见 `docs/backend-design.md` 7.11。每个路由声明 `response_model`，前端用 `openapi-typescript` 生成 `src/api/schema.d.ts`，不手写 DTO。
 
 ### 10.3 任务执行器
 
