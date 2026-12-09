@@ -1302,6 +1302,8 @@ type ApplyPolicy = "review_all" | "auto";
 type ChangeOpKind = "mkdir" | "rename" | "move" | "upload" | "write_text";
 type ChangeOpStatus = "pending" | "running" | "applied" | "failed" | "skipped";
 type FileRole = "video" | "subtitle" | "nfo" | "poster" | "fanart" | "strm" | "other";
+type ChangeOpRole = FileRole | "movie_nfo" | "episode_nfo" | "tvshow_nfo";
+type ChangeSetAckStatus = "applying" | "undoing";
 type HashMode = "off" | "changed" | "all";
 type MetadataTarget = "source" | "mirror" | "both";
 type UrlStrategy = "direct" | "resolver";
@@ -1389,7 +1391,7 @@ interface EndpointDTO {
   root_path: string;
   credentials_configured: boolean;
   enabled: boolean;
-  capabilities: EndpointCapabilitiesDTO;
+  capabilities: EndpointCapabilitiesDTO | null;
   capabilities_checked_at: string | null;
   created_at: string;
   updated_at: string;
@@ -1398,10 +1400,12 @@ interface EndpointDTO {
 interface EndpointTestDTO {
   ok: boolean;
   latency_ms: number | null;
-  capabilities: EndpointCapabilitiesDTO;
+  capabilities: EndpointCapabilitiesDTO | null;
   message: string | null;
 }
 ```
+
+未探测成功时 `capabilities` 为 null；`EndpointDTO` 仍可返回，`capabilities_checked_at` 为 null。
 
 **媒体库**
 
@@ -1498,6 +1502,7 @@ interface RunCancelAckDTO {
 interface ItemMetadataDTO {
   title: string;
   original_title: string | null;
+  aliases: string[];
   year: number | null;
   overview: string | null;
   poster_url: string | null;
@@ -1507,7 +1512,7 @@ interface ItemMetadataDTO {
   rating: number | null;
   provider: ProviderName;
   provider_id: string;
-  extra: Record<string, unknown> | null;
+  external_ids: Record<string, string>;
 }
 
 interface CandidateDTO {
@@ -1520,6 +1525,7 @@ interface CandidateDTO {
   year: number | null;
   overview: string | null;
   poster_url: string | null;
+  reason: string | null;
 }
 
 interface ItemFileDTO {
@@ -1577,7 +1583,7 @@ interface ChangeOpDTO {
   id: string;
   item_id: string | null;
   kind: ChangeOpKind;
-  role: FileRole | null;
+  role: ChangeOpRole | null;
   source_path: string | null;
   target_path: string | null;
   confidence: number | null;
@@ -1604,9 +1610,11 @@ interface ChangeSetDTO extends ChangeSetSummaryDTO {
 
 interface ChangeSetAckDTO {
   id: string;
-  status: "applying" | "undoing";
+  status: ChangeSetAckStatus;
 }
 ```
+
+Ack 状态是瞬态，不属于 `ChangeSetStatus`：apply 返回 `applying`，undo 返回 `undoing`；undo 期间资源 `status` 仍按 `applying` 处理，完成后为 `undone` / `partially_applied` / `failed`。前端轮询详情直到终态。
 
 **设置**
 
@@ -1703,9 +1711,11 @@ type SseEvent =
   | { event: "log"; data: SseLogDataDTO }
   | { event: "done"; data: SseDoneDataDTO }
   | { event: "heartbeat"; data: Record<string, never> };
+
+type SseMessage = { id: string } & SseEvent;
 ```
 
-SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: <JSON>`；`snapshot` 的 `data` 是完整 `RunDTO`。
+SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: <JSON>`；`snapshot` 的 `data` 是完整 `RunDTO`。SSE 类型不通过 FastAPI `response_model` 生成；OpenAPI 不描述 `text/event-stream` body，事件 schema 由 `app/api/schemas.py` 中的 Pydantic 联合类型单独维护，前端由该 schema 生成或同步。
 
 #### 7.11.4 端点 → 响应 DTO 映射
 
@@ -1756,13 +1766,15 @@ SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: 
 #### 7.11.5 生成与校验
 
 - DTO 模型集中在 `app/api/schemas.py`；请求 DTO 命名 `*CreateDTO` / `*UpdateDTO`，响应 DTO 命名 `*DTO`。
-- 数据库映射的响应 DTO 使用 `ConfigDict(from_attributes=True)`；请求 DTO 使用 `extra="forbid"`。
-- 每个路由必须声明 `response_model`；禁止返回裸 `dict` 或动态拼装的 JSON。
+- 直接映射字段的响应 DTO 使用 `ConfigDict(from_attributes=True)`；请求 DTO 使用 `extra="forbid"`。
+- 派生字段由 mapper 组装：`credentials_configured` / `*_masked`、`LibraryStatsDTO`、`display_path`、`title` ← `parsed_title`、`provider` ← `match_provider`、`provider_id` ← `match_id`、`CandidateDTO` 投影、`SseLogDataDTO.at` ← `created_at`、`ChangeOpDTO.reason` 来自变更操作的规划载荷（缺失为 null）。
+- 每个返回 JSON 的 REST 路由必须声明 `response_model`；禁止返回裸 `dict` 或动态拼装的 JSON。SSE 与 302 流路由除外：SSE 通过 `responses` 的 `text/event-stream` 描述或独立事件 schema 维护。
 - OpenAPI 快照：`tests/contracts/openapi.json`；`tests/contracts/test_openapi_snapshot.py` 重新生成并比较，漂移即 CI 失败。
 - 路由映射测试：`tests/contracts/test_response_models.py` 断言每个路由的 `response_model` 与本表 7.11.4 一致。
 - 前端：`npm run gen:api` 用 `openapi-typescript` 生成 `src/api/schema.d.ts`；生成文件提交到仓库，CI 检查其未过期。
 - 版本策略：只新增可选字段；删除字段、修改类型或改变可空性需要显式版本升级。
-- 错误：所有 `AppError` 统一转为 `ApiErrorDTO`；不得返回临时错误对象。
+- 全局异常处理：`RequestValidationError` → 422 `VALIDATION_ERROR`；`HTTPException` → 对应 code；`AppError` → `ApiErrorDTO`；不得返回 FastAPI 默认 `{"detail": ...}`。
+- 每个路由通过 `responses={4xx: ApiErrorDTO, 5xx: ApiErrorDTO}` 或全局 OpenAPI `responses` 约定声明错误响应；快照测试覆盖。
 
 ---
 
