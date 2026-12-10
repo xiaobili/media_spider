@@ -1,15 +1,124 @@
 <script setup lang="ts">
-import { useAuthStore } from '@/stores/auth'
+import { computed } from 'vue'
+import { useQueries } from '@tanstack/vue-query'
+import { useRouter } from 'vue-router'
 
-const auth = useAuthStore()
+import { apiRequest } from '@/api/client'
+import { useLibrariesQuery } from '@/api/queries'
+import type { ItemSummaryDTO, PageOf } from '@/api/types'
+import EmptyState from '@/components/EmptyState.vue'
+import Icon from '@/components/Icon.vue'
+import LibraryCard from '@/components/LibraryCard.vue'
+import PosterRow from '@/components/PosterRow.vue'
+import { useUiStore } from '@/stores/ui'
+
+const ui = useUiStore()
+const router = useRouter()
+const librariesQuery = useLibrariesQuery()
+const libraries = computed(() => librariesQuery.data.value?.items ?? [])
+
+const libraryItems = useQueries({
+  queries: () =>
+    libraries.value.map((library) => ({
+      queryKey: ['home-items', library.id],
+      queryFn: () =>
+        apiRequest<PageOf<ItemSummaryDTO>>('/api/items', {
+          query: { library_id: library.id, page_size: 8 },
+        }),
+      enabled: libraries.value.length > 0,
+      staleTime: 15_000,
+    })),
+})
+
+function itemsFor(index: number): ItemSummaryDTO[] {
+  return libraryItems.value[index]?.data?.items ?? []
+}
+
+const recentItems = computed(() =>
+  libraryItems.value
+    .flatMap((result) => result.data?.items ?? [])
+    .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+    .slice(0, 10),
+)
+
+function addLibrary(): void {
+  ui.pushToast('媒体库向导将在后续步骤接通', 'info')
+}
+
+function openItem(item: ItemSummaryDTO): void {
+  void router.push({ name: 'item', params: { itemId: item.id } })
+}
+
+function openLibrary(libraryId: string): void {
+  void router.push({ name: 'library', params: { libraryId } })
+}
 </script>
 
 <template>
-  <main class="mx-auto max-w-[1600px] px-4 py-8">
-    <p class="eyebrow">媒体库</p>
-    <h1 class="text-3xl font-bold">我的媒体库</h1>
-    <p class="mt-2 text-sm text-base-content/60">
-      首页正在实现中（{{ auth.user?.username ?? '未登录' }}）。
-    </p>
-  </main>
+  <div class="mx-auto max-w-[1600px] px-[max(16px,env(safe-area-inset-left,0px))] pb-16 pt-7">
+    <section class="mb-8">
+      <div class="mb-4 flex items-end justify-between gap-4">
+        <div>
+          <p class="eyebrow">媒体库</p>
+          <h1 class="text-3xl font-bold leading-tight">我的媒体库</h1>
+          <p class="mt-1 text-xs text-base-content/40">
+            以媒体库为中心浏览与整理。
+          </p>
+        </div>
+        <button class="btn btn-outline btn-sm gap-1.5" type="button" @click="addLibrary">
+          <Icon name="plus" :size="16" /> 添加媒体库
+        </button>
+      </div>
+
+      <div v-if="librariesQuery.isPending.value" class="flex items-center gap-2 py-16 text-sm text-base-content/50">
+        <span class="loading loading-spinner loading-sm"></span> 加载媒体库…
+      </div>
+      <div
+        v-else-if="!libraries.length"
+        class="flex flex-col items-center py-6"
+      >
+        <EmptyState
+          title="还没有媒体库"
+          text="添加一个媒体库，开始整理你的影视文件。"
+        >
+          <template #icon><Icon name="film" :size="24" /></template>
+          <button class="btn btn-primary btn-sm" type="button" @click="addLibrary">
+            <Icon name="plus" :size="14" /> 添加媒体库
+          </button>
+        </EmptyState>
+      </div>
+      <div
+        v-else
+        class="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4 max-sm:grid-cols-1"
+      >
+        <LibraryCard
+          v-for="(library, index) in libraries"
+          :key="library.id"
+          :library="library"
+          :items="itemsFor(index)"
+        />
+      </div>
+    </section>
+
+    <template v-if="libraries.length">
+      <PosterRow
+        title="最近入库"
+        subtitle="跨媒体库最近发现的条目"
+        :items="recentItems"
+        :library="libraries[0]"
+        @see-all="ui.openSearch()"
+        @open="openItem"
+      />
+      <PosterRow
+        v-for="(library, index) in libraries"
+        :key="library.id"
+        :title="`最近添加到 ${library.name}`"
+        :subtitle="`${itemsFor(index).length} 个示例条目 · 共 ${library.stats.item_count.toLocaleString('zh-CN')} 个`"
+        :items="itemsFor(index)"
+        :library="library"
+        @see-all="openLibrary(library.id)"
+        @open="openItem"
+      />
+    </template>
+  </div>
 </template>
