@@ -1,4 +1,5 @@
 import type { ItemDetailDTO } from '@/api/types'
+import { renderTemplateString } from '@/lib/template'
 
 function pad(value: number | null | undefined): string {
   return String(value ?? 1).padStart(2, '0')
@@ -23,7 +24,5 @@ export function renderTemplatePreview(
     audio_codec: '',
     group: '',
   }
-  return template.replace(/\{\{\s*([a-zA-Z_]+)\s*\}\}/g, (_match, key: string) => {
-    return context[key] ?? ''
-  })
+  return renderTemplateString(template, context)
 }

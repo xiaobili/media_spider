@@ -3,6 +3,7 @@ import type {
   EmbySettingsUpdateDTO,
   ProviderConfigUpdateDTO,
 } from '@/api/types'
+import { renderTemplateString } from '@/lib/template'
 
 export interface ProviderForm {
   enabled: boolean
@@ -59,8 +60,5 @@ const SAMPLE: Record<string, string> = {
 }
 
 export function previewTemplate(template: string): string {
-  return template.replace(
-    /\{\{\s*([a-zA-Z_]+)\s*\}\}/g,
-    (_match, key: string) => SAMPLE[key] ?? '',
-  )
+  return renderTemplateString(template, SAMPLE)
 }

@@ -60,6 +60,23 @@ const activeGroup = computed(
     null,
 )
 
+const headerTitle = computed(() => {
+  const name = library.value?.name ?? '媒体库'
+  if (changeset.value?.status === 'applied') return `已应用 · ${name}`
+  if (changeset.value?.status === 'partially_applied') return `部分应用 · ${name}`
+  if (changeset.value?.status === 'failed') return `应用失败 · ${name}`
+  return `待审核 · ${name}`
+})
+
+const statusHint = computed(() => {
+  const status = changeset.value?.status
+  if (status === 'applied') {
+    return '当前批次已应用，只能撤销；重新生成变更单可继续整理。'
+  }
+  if (status === 'applying') return '正在应用，请稍候…'
+  return '当前批次为 planned 状态，目标路径与勾选可编辑；应用后不可再改，只能撤销。'
+})
+
 watch(
   changeset,
   (value) => {
@@ -70,8 +87,11 @@ watch(
     const nextOps: Record<string, Set<string>> = {}
     for (const group of nextGroups) {
       const pending = group.operations.filter((op) => op.status === 'pending')
-      nextOps[group.key] = new Set(pending.map((op) => op.id))
-      if (pending.length) nextSelected.add(group.key)
+      const selectable = pending.length
+        ? pending
+        : group.operations.filter((op) => op.status === 'applied')
+      nextOps[group.key] = new Set(selectable.map((op) => op.id))
+      if (selectable.length) nextSelected.add(group.key)
     }
     selectedGroups.value = nextSelected
     opSelection.value = nextOps
@@ -274,7 +294,7 @@ function back(): void {
       <div>
         <p class="eyebrow">变更单审核</p>
         <h1 class="text-3xl font-bold leading-tight">
-          {{ changeset ? `待审核 · ${library?.name ?? '媒体库'}` : '待审核' }}
+          {{ changeset ? headerTitle : '待审核' }}
         </h1>
         <p class="mt-1 text-xs text-base-content/40">
           识别结果确认后生成 · 目标路径可编辑 · 无变化文件已剔除
@@ -306,8 +326,8 @@ function back(): void {
       >
         <Icon name="check" :size="16" />
         <span>
-          变更单范围：{{ changeset.stats.selected }} 部 → {{ changeset.stats.items }} 部有变更；
-          剔除 {{ changeset.stats.skipped_noop }} 个无变化操作。
+          变更单范围：{{ changeset.stats.items }} 部有变更 · {{ changeset.stats.ops }} 个操作 ·
+          {{ changeset.stats.selected }} 个待应用；剔除 {{ changeset.stats.skipped_noop }} 个无变化操作。
         </span>
         <span class="ml-auto"><StatusBadge :status="changeset.status" /></span>
       </div>
@@ -335,7 +355,7 @@ function back(): void {
                 {{ activeGroup.top ? itemTitle(activeGroup.top) : '未知条目' }}
               </div>
               <div class="mt-1 break-all text-[11.5px] text-base-content/40">
-                {{ activeGroup.top?.source_path ?? '该项已不在条目表中' }}
+                {{ activeGroup.top?.display_path ?? activeGroup.top?.source_path ?? '该项已不在条目表中' }}
               </div>
               <div v-if="activeGroup.top" class="text-[11.5px] text-base-content/40">
                 解析：{{ activeGroup.top.title ?? '—' }} · {{ activeGroup.top.year ?? '—' }} ·
@@ -369,7 +389,7 @@ function back(): void {
           </div>
 
           <p class="mt-3 text-xs text-base-content/40">
-            当前批次为 {{ changeset?.status }} 状态，目标路径与勾选可编辑；应用后不可再改，只能撤销。
+            {{ statusHint }}
           </p>
         </section>
 

@@ -61,7 +61,7 @@ const gateLabels: Record<string, string> = {
           >
             {{ gateLabels[op.gate] ?? op.gate }}
           </span>
-          <StatusBadge :status="op.status" />
+          <StatusBadge :status="op.status === 'applied' ? 'applied_cs' : op.status" />
         </div>
 
         <div class="mono flex flex-wrap items-center gap-1.5 text-[10.5px] text-base-content/60">

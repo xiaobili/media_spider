@@ -81,16 +81,13 @@ watch(activeRunId, (id) => {
   })
 })
 
-watch(
-  () => events.state.value.done,
-  (done) => {
-    if (!done) return
-    void queryClient.invalidateQueries({ queryKey: ['runs'] })
-    void queryClient.invalidateQueries({ queryKey: ['run'] })
-    void queryClient.invalidateQueries({ queryKey: ['items'] })
-    void queryClient.invalidateQueries({ queryKey: ['libraries'] })
-  },
-)
+watch(status, (value) => {
+  if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(value)) return
+  void runsQuery.refetch()
+  void queryClient.invalidateQueries({ queryKey: ['run'] })
+  void queryClient.invalidateQueries({ queryKey: ['items'] })
+  void queryClient.invalidateQueries({ queryKey: ['libraries'] })
+})
 
 function selectRun(id: string): void {
   activeRunId.value = id

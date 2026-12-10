@@ -14,6 +14,9 @@ const props = defineProps<{
 
 const router = useRouter()
 const cover = computed(() => props.items.slice(0, 4))
+const cells = computed(() =>
+  Array.from({ length: 4 }, (_value, index) => cover.value[index] ?? null),
+)
 const reviewCount = computed(() => props.library.stats.review_count)
 const typeLabel = computed(() => libraryTypeLabel(props.library.media_type))
 const iconName = computed(() =>
@@ -56,19 +59,23 @@ function openReview(event: MouseEvent): void {
       <div class="collage grid aspect-[16/8.4] grid-cols-2 grid-rows-2 gap-px bg-base-300">
         <template v-if="cover.length">
           <div
-            v-for="item in cover"
-            :key="item.id"
+            v-for="(item, index) in cells"
+            :key="item?.id ?? `empty-${index}`"
             class="collage-cell relative flex min-w-0 items-end overflow-hidden p-2"
-            :style="cellStyle(item)"
+            :class="{ 'collage-empty': !item }"
+            :style="item ? cellStyle(item) : undefined"
           >
-            <img
-              v-if="item.poster_url"
-              :src="item.poster_url"
-              :alt="itemTitle(item)"
-              class="absolute inset-0 h-full w-full object-cover"
-              loading="lazy"
-            />
-            <span class="relative text-xl font-bold text-white/55">{{ firstChar(itemTitle(item)) }}</span>
+            <template v-if="item">
+              <img
+                v-if="item.poster_url"
+                :src="item.poster_url"
+                :alt="itemTitle(item)"
+                class="absolute inset-0 h-full w-full object-cover"
+                loading="lazy"
+              />
+              <span class="relative text-xl font-bold text-white/55">{{ firstChar(itemTitle(item)) }}</span>
+            </template>
+            <Icon v-else :name="iconName" :size="20" class="m-auto text-white/10" />
           </div>
         </template>
         <template v-else>
@@ -115,5 +122,9 @@ function openReview(event: MouseEvent): void {
   background:
     radial-gradient(100% 80% at 20% 10%, rgba(255, 255, 255, 0.16), transparent 60%),
     linear-gradient(145deg, var(--p1), var(--p2));
+}
+
+.collage-empty {
+  background: #171c24;
 }
 </style>

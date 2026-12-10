@@ -3,6 +3,7 @@ openlist-token.toml
 
 .venv/
 node_modules/
+.playwright-mcp/
 __pycache__/
 *.py[cod]
 .pytest_cache/

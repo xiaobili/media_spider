@@ -1,3 +1,11 @@
+FROM node:22-alpine AS frontend
+
+WORKDIR /app/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.12-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -14,10 +22,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gosu \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml uv.lock ./
-COPY app ./app
-COPY alembic.ini ./
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY backend/pyproject.toml backend/uv.lock ./
+COPY backend/app ./app
+COPY backend/alembic.ini ./
+COPY backend/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN uv sync --frozen --no-dev
 
@@ -25,6 +33,8 @@ RUN useradd --system --uid 10001 --create-home app \
     && mkdir -p /data /media /app/static \
     && chown -R app:app /data /media /app \
     && chmod 755 /usr/local/bin/docker-entrypoint.sh
+
+COPY --from=frontend /app/frontend/dist /app/static
 
 EXPOSE 8080
 

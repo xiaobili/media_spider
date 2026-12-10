@@ -13,6 +13,7 @@ export const useAuthStore = defineStore('auth', () => {
   const bootstrapError = shallowRef<string | null>(null)
 
   const isAuthenticated = computed(() => user.value !== null)
+  let bootstrapPromise: Promise<void> | null = null
 
   function applySession(session: AuthSessionDTO): void {
     user.value = session.user
@@ -30,31 +31,36 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function bootstrap(force = false): Promise<void> {
     if (ready.value && !force) return
-    bootstrapError.value = null
-    try {
-      const health = await apiRequest<HealthDTO>('/api/health')
-      needsSetup.value = health.needs_setup
-    } catch {
-      needsSetup.value = false
-    }
-    try {
-      const me = await apiRequest<MeDTO>('/api/auth/me')
-      applySession({
-        user: me.user,
-        csrf_token: me.csrf_token,
-        expires_at: me.expires_at,
-      })
-      needsSetup.value = me.needs_setup
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        clearSession()
-      } else {
-        bootstrapError.value =
-          error instanceof Error ? error.message : '无法连接服务器'
+    if (!force && bootstrapPromise) return bootstrapPromise
+    bootstrapPromise = (async () => {
+      bootstrapError.value = null
+      try {
+        const health = await apiRequest<HealthDTO>('/api/health')
+        needsSetup.value = health.needs_setup
+      } catch {
+        needsSetup.value = false
       }
-    } finally {
-      ready.value = true
-    }
+      try {
+        const me = await apiRequest<MeDTO>('/api/auth/me')
+        applySession({
+          user: me.user,
+          csrf_token: me.csrf_token,
+          expires_at: me.expires_at,
+        })
+        needsSetup.value = me.needs_setup
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          clearSession()
+        } else {
+          bootstrapError.value =
+            error instanceof Error ? error.message : '无法连接服务器'
+        }
+      } finally {
+        ready.value = true
+        bootstrapPromise = null
+      }
+    })()
+    return bootstrapPromise
   }
 
   async function login(username: string, password: string): Promise<void> {

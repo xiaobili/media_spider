@@ -1,7 +1,8 @@
 services:
   mediaspider:
     build:
-      context: ./backend
+      context: .
+      dockerfile: backend/Dockerfile
     image: mediaspider:latest
     ports:
       - "8080:8080"

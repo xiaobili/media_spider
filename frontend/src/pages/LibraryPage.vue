@@ -351,7 +351,7 @@ watch(libraryId, () => {
         @open-review="openReview"
       />
 
-      <div class="mb-4 flex overflow-x-auto border-b border-white/8" role="tablist">
+      <div class="tabs tabs-border mb-4" role="tablist">
         <button
           class="tab"
           :class="tab === 'browse' ? 'tab-active' : ''"
@@ -402,16 +402,29 @@ watch(libraryId, () => {
 
         <EmptyState
           v-else-if="!displayItems.length"
-          title="没有匹配的条目"
-          text="换一个关键词或清除筛选，看看这个库里的其他内容。"
+          :title="library.stats.item_count ? '没有匹配的条目' : '还没有条目'"
+          :text="
+            library.stats.item_count
+              ? '换一个关键词或清除筛选，看看这个库里的其他内容。'
+              : '点击增量识别，扫描这个媒体库里的影视文件。'
+          "
         >
-          <template #icon><Icon name="search" :size="24" /></template>
+          <template #icon><Icon :name="library.stats.item_count ? 'search' : 'film'" :size="24" /></template>
           <button
+            v-if="library.stats.item_count"
             class="btn btn-outline btn-sm"
             type="button"
             @click="filter = 'all'; q = ''; sort = 'recent'"
           >
             清除筛选
+          </button>
+          <button
+            v-else
+            class="btn btn-primary btn-sm"
+            type="button"
+            @click="startRun('incremental')"
+          >
+            <Icon name="play" :size="14" /> 增量识别
           </button>
         </EmptyState>
 

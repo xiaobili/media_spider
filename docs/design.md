@@ -947,6 +947,10 @@ backend/
 
 ## 11. 前端设计
 
+> 实现状态（2026-12-11）：前端位于 `frontend/`，页面与交互以 `frontend-prototype.html` 为准；
+> 技术栈为 Vue 3 + TypeScript + Vite + Vue Router + Pinia + TanStack Query + Tailwind CSS + DaisyUI。
+> FastAPI 通过 `MEDIASPIDER_STATIC_DIR` 托管构建产物并提供 SPA 回退。
+
 ### 11.1 技术栈
 
 - Vue 3 + `<script setup lang="ts">` + TypeScript。

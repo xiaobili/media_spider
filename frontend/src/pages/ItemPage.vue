@@ -112,6 +112,12 @@ const genres = computed(() => item.value?.metadata?.genres ?? item.value?.genres
 const overview = computed(
   () => item.value?.metadata?.overview ?? '',
 )
+const videoPath = computed(() => {
+  const file = item.value?.files.find((entry) => entry.role === 'video')
+  if (!file) return item.value?.display_path ?? ''
+  const root = (library.value?.root_path ?? '/').replace(/\/$/, '')
+  return `${root}${file.path}` || '/'
+})
 const templateText = computed(() => {
   const templates = settingsQuery.data.value?.templates ?? []
   const chosen = templates.find(
@@ -397,7 +403,7 @@ function openEpisode(episodeId: string): void {
         </div>
       </section>
 
-      <div class="mb-4 flex overflow-x-auto border-b border-white/8" role="tablist">
+      <div class="tabs tabs-border mb-4" role="tablist">
         <button class="tab" :class="tab === 'overview' ? 'tab-active' : ''" type="button" @click="tab = 'overview'">概览</button>
         <button v-if="item.kind === 'tv'" class="tab" :class="tab === 'episodes' ? 'tab-active' : ''" type="button" @click="tab = 'episodes'">
           单集 <span class="tab-count">{{ tree.episodes.length }}</span>
@@ -424,7 +430,7 @@ function openEpisode(episodeId: string): void {
               </button>
             </div>
             <dl class="grid grid-cols-[112px_1fr] gap-x-3 gap-y-1.5 text-xs">
-              <dt class="text-base-content/40">源路径</dt><dd class="mono break-all text-[11px]">{{ item.display_path }}</dd>
+              <dt class="text-base-content/40">源路径</dt><dd class="mono break-all text-[11px]">{{ videoPath }}</dd>
               <dt class="text-base-content/40">解析标题</dt><dd>{{ item.title ?? '—' }}</dd>
               <dt class="text-base-content/40">原名</dt><dd>{{ item.original_title ?? item.metadata?.original_title ?? '—' }}</dd>
               <dt class="text-base-content/40">年份</dt><dd class="mono">{{ item.year ?? '—' }}</dd>
@@ -456,7 +462,7 @@ function openEpisode(episodeId: string): void {
             <h2 class="text-[15px] font-semibold">文件</h2>
             <span class="text-[11px] text-base-content/40">{{ item.status === 'applied' ? '元数据已写入' : item.status === 'missing' ? '源文件缺失' : '元数据待应用' }}</span>
           </div>
-          <FileTable :files="item.files" />
+          <FileTable :files="item.files" :root="library?.root_path" />
         </section>
       </template>
 
@@ -505,7 +511,7 @@ function openEpisode(episodeId: string): void {
           <h2 class="text-[15px] font-semibold">媒体文件</h2>
           <span class="text-[11px] text-base-content/40">视频、字幕与生成文件</span>
         </div>
-        <FileTable :files="item.files" />
+        <FileTable :files="item.files" :root="library?.root_path" />
       </section>
 
       <PreviewPanel v-else-if="tab === 'preview'" :item="item" :template="templateText" />

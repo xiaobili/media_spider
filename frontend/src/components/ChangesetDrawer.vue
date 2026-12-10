@@ -139,7 +139,7 @@ function onKeydown(event: KeyboardEvent): void {
           <div class="mb-4 grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2">
             <div class="stat-card">
               <div class="text-[17px] font-bold">{{ changeset.stats.selected }}</div>
-              <div class="text-[10px] text-base-content/40">选中</div>
+              <div class="text-[10px] text-base-content/40">待应用</div>
             </div>
             <div class="stat-card">
               <div class="text-[17px] font-bold">{{ changeset.stats.items }}</div>
@@ -170,7 +170,7 @@ function onKeydown(event: KeyboardEvent): void {
                   {{ opLabel(op) }}
                 </span>
                 <span class="mono text-[11.5px] text-base-content/50">{{ op.confidence ?? '—' }}</span>
-                <StatusBadge :status="op.status" />
+                <StatusBadge :status="op.status === 'applied' ? 'applied_cs' : op.status" />
               </div>
               <div class="mono flex flex-wrap items-center gap-1.5 text-[10.5px] text-base-content/60">
                 <span>{{ op.source_path ?? '—' }}</span>

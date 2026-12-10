@@ -4,7 +4,7 @@ defineProps<{ title: string; text: string }>()
 
 <template>
   <div
-    class="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 bg-white/[0.015] px-5 py-14 text-center"
+    class="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 bg-white/[0.015] px-5 py-14 text-center"
   >
     <div
       class="mb-1 flex h-13 w-13 items-center justify-center rounded-[14px] border border-primary/20 bg-primary/10 text-primary"

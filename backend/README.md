@@ -129,6 +129,8 @@ uv run pytest
 docker compose up --build
 ```
 
+Docker 构建上下文为仓库根目录；镜像先用 `node:22-alpine` 构建
+`frontend/dist`，再把它复制到运行阶段的 `/app/static`。
 默认挂载 `./data:/data` 与 `/mnt/media:/media`，见根目录 `docker-compose.yml`。
 容器内以非 root 用户运行，健康检查调用 `/api/health`。
 

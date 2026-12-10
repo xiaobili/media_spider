@@ -62,7 +62,7 @@ function itemName(itemId: string | null): string {
               </span>
               <span class="text-[10.5px] text-base-content/40">{{ itemName(op.item_id) }}</span>
               <span class="mono text-[10.5px] text-base-content/50">{{ op.confidence ?? '—' }}</span>
-              <StatusBadge :status="op.status" />
+              <StatusBadge :status="op.status === 'applied' ? 'applied_cs' : op.status" />
             </div>
             <div class="mono break-all text-[10.5px] text-base-content/60">
               {{ op.source_path ?? '—' }} → {{ op.target_path ?? '—' }}

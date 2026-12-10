@@ -73,4 +73,12 @@ describe('previewTemplate', () => {
   it('drops unknown variables', () => {
     expect(previewTemplate('{{ title }}{{ nope }}')).toBe('沙丘：第二部')
   })
+
+  it('renders the default Jinja filters and conditionals', () => {
+    expect(
+      previewTemplate(
+        '{{ title }}/Season {{ "%02d"|format(season) }}/{{ title }} - S{{ "%02d"|format(season) }}E{{ "%02d"|format(episode) }}{% if episode_end and episode_end != episode %}-E{{ "%02d"|format(episode_end) }}{% endif %}{% if episode_title %} - {{ episode_title }}{% endif %}{{ ext }}',
+      ),
+    ).toBe('沙丘：第二部/Season 01/沙丘：第二部 - S01E03 - 沙丘.mkv')
+  })
 })

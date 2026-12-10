@@ -2,7 +2,12 @@
 import type { ItemFileDTO } from '@/api/types'
 import { formatBytes } from '@/lib/format'
 
-defineProps<{ files: ItemFileDTO[] }>()
+const props = defineProps<{ files: ItemFileDTO[]; root?: string | null }>()
+
+function displayPath(path: string): string {
+  const root = (props.root ?? '/').replace(/\/$/, '')
+  return `${root}${path}` || '/'
+}
 
 const ROLE_LABELS: Record<string, string> = {
   video: '视频',
@@ -24,7 +29,7 @@ const ROLE_LABELS: Record<string, string> = {
       <tbody>
         <tr v-for="file in files" :key="file.id">
           <td><span class="chip">{{ ROLE_LABELS[file.role] ?? file.role }}</span></td>
-          <td class="mono max-w-[420px] break-all text-[10.5px]">{{ file.path }}</td>
+          <td class="mono max-w-[420px] break-all text-[10.5px]">{{ displayPath(file.path) }}</td>
           <td class="mono">{{ formatBytes(file.size) }}</td>
           <td>
             <span v-if="file.missing_since" class="badge badge-sm tone-brown border">源缺失</span>
