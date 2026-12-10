@@ -46,7 +46,16 @@ def _display_path(library: Library, item: MediaItem) -> str:
     return join_logical_path(library.root_path, item.source_path)
 
 
-def _summary(item: MediaItem, library: Library) -> ItemSummaryDTO:
+def _summary(
+    item: MediaItem,
+    library: Library,
+    counts: dict[str, tuple[int | None, int | None]] | None = None,
+) -> ItemSummaryDTO:
+    metadata = _metadata_fields(item)
+    season_count: int | None = None
+    episode_count: int | None = None
+    if item.kind == ItemKind.TV.value:
+        season_count, episode_count = (counts or {}).get(item.id, (0, 0))
     return ItemSummaryDTO(
         id=item.id,
         library_id=item.library_id,
@@ -65,8 +74,94 @@ def _summary(item: MediaItem, library: Library) -> ItemSummaryDTO:
         if item.match_provider
         else None,
         provider_id=item.match_id,
+        poster_url=metadata["poster_url"],
+        matched_title=metadata["matched_title"],
+        original_title=metadata["original_title"],
+        genres=metadata["genres"],
+        rating=metadata["rating"],
+        runtime_minutes=metadata["runtime_minutes"],
+        season_count=season_count,
+        episode_count=episode_count,
         updated_at=item.updated_at,
     )
+
+
+def _metadata_fields(item: MediaItem) -> dict[str, Any]:
+    payload = item.metadata_json or {}
+    poster_url = payload.get("poster_url")
+    original_title = payload.get("original_title")
+    matched_title = payload.get("title")
+    genres = payload.get("genres")
+    rating = payload.get("rating")
+    runtime_minutes = payload.get("runtime_minutes")
+    return {
+        "poster_url": poster_url if isinstance(poster_url, str) else None,
+        "matched_title": matched_title
+        if isinstance(matched_title, str)
+        else item.parsed_title,
+        "original_title": original_title if isinstance(original_title, str) else None,
+        "genres": [genre for genre in genres if isinstance(genre, str)]
+        if isinstance(genres, list)
+        else [],
+        "rating": float(rating) if isinstance(rating, (int, float)) else None,
+        "runtime_minutes": runtime_minutes
+        if isinstance(runtime_minutes, int)
+        else None,
+    }
+
+
+async def _counts_for_tops(
+    db: AsyncSession, tops: list[MediaItem]
+) -> dict[str, tuple[int | None, int | None]]:
+    """Batch season/episode counts for the tv items on one page."""
+    tv_ids = [item.id for item in tops if item.kind == ItemKind.TV.value]
+    if not tv_ids:
+        return {}
+    children = (
+        await db.scalars(select(MediaItem).where(MediaItem.parent_id.in_(tv_ids)))
+    ).all()
+    seasons_by_parent: dict[str, list[MediaItem]] = {}
+    episodes_by_parent: dict[str, list[MediaItem]] = {}
+    for child in children:
+        if child.parent_id is None:
+            continue
+        if child.kind == ItemKind.SEASON.value:
+            seasons_by_parent.setdefault(child.parent_id, []).append(child)
+        elif child.kind == ItemKind.EPISODE.value:
+            episodes_by_parent.setdefault(child.parent_id, []).append(child)
+
+    season_ids = [season.id for season in children if season.kind == ItemKind.SEASON.value]
+    if season_ids:
+        grandchildren = (
+            await db.scalars(
+                select(MediaItem).where(
+                    MediaItem.parent_id.in_(season_ids),
+                    MediaItem.kind == ItemKind.EPISODE.value,
+                )
+            )
+        ).all()
+        for episode in grandchildren:
+            if episode.parent_id is not None:
+                episodes_by_parent.setdefault(episode.parent_id, []).append(episode)
+
+    counts: dict[str, tuple[int | None, int | None]] = {}
+    for item_id in tv_ids:
+        seasons = seasons_by_parent.get(item_id, [])
+        if seasons:
+            episode_count = sum(
+                len(episodes_by_parent.get(season.id, [])) for season in seasons
+            )
+            counts[item_id] = (len(seasons), episode_count)
+            continue
+        episodes = episodes_by_parent.get(item_id, [])
+        season_numbers = {
+            episode.season for episode in episodes if episode.season is not None
+        }
+        counts[item_id] = (
+            len(season_numbers) if season_numbers else (1 if episodes else 0),
+            len(episodes),
+        )
+    return counts
 
 
 def _metadata(item: MediaItem) -> ItemMetadataDTO | None:
@@ -196,6 +291,11 @@ async def list_items(
             or_(
                 MediaItem.parsed_title.ilike(pattern),
                 MediaItem.source_path.ilike(pattern),
+                func.json_extract(MediaItem.metadata_json, "$.title").ilike(pattern),
+                func.json_extract(
+                    MediaItem.metadata_json, "$.original_title"
+                ).ilike(pattern),
+                func.json_extract(MediaItem.metadata_json, "$.aliases").ilike(pattern),
             )
         )
 
@@ -218,8 +318,9 @@ async def list_items(
             .limit(page_size)
         )
     ).all()
+    counts = await _counts_for_tops(db, list(rows))
     return PageDTO(
-        items=[_summary(item, library) for item in rows],
+        items=[_summary(item, library, counts) for item in rows],
         page=page,
         page_size=page_size,
         total=int(total or 0),

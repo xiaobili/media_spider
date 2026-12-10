@@ -228,6 +228,61 @@ def test_list_items_filters(
     assert matched.json()["total"] == 1
 
 
+def test_summary_includes_metadata_and_tv_counts(
+    client: TestClient, library: dict[str, str], items: dict[str, str]
+) -> None:
+    response = client.get(f"/api/items?library_id={library['library_id']}")
+
+    show = next(
+        item for item in response.json()["items"] if item["id"] == items["show"]
+    )
+    assert show["matched_title"] == "繁花"
+    assert show["original_title"] == "Blossoms"
+    assert show["genres"] == ["剧情"]
+    assert show["rating"] == 8.7
+    assert show["season_count"] == 1
+    assert show["episode_count"] == 2
+
+
+def test_search_matches_metadata_title_original_and_alias(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+) -> None:
+    movie = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/dune.2024.mkv",
+        title="dune.2024",
+        year=2024,
+        status="matched",
+        metadata={
+            "title": "沙丘：第二部",
+            "original_title": "Dune: Part Two",
+            "aliases": ["Dune 2"],
+            "year": 2024,
+            "overview": None,
+            "poster_url": "https://img/poster.jpg",
+            "backdrop_url": None,
+            "genres": ["科幻"],
+            "runtime_minutes": 166,
+            "rating": 8.5,
+            "provider": "tmdb",
+            "provider_id": "693134",
+            "external_ids": {},
+        },
+    )
+
+    for query in ("沙丘", "Dune: Part Two", "Dune 2"):
+        response = client.get(
+            "/api/items",
+            params={"library_id": library["library_id"], "q": query},
+        )
+        assert response.status_code == 200, response.text
+        assert movie in [item["id"] for item in response.json()["items"]]
+
+
 def test_item_detail_has_metadata_children_files_candidates(
     client: TestClient, items: dict[str, str]
 ) -> None:

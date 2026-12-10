@@ -468,6 +468,14 @@ class ItemSummaryDTO(BaseModel):
     confidence: int | None
     provider: ProviderNameLiteral | None
     provider_id: str | None
+    poster_url: str | None = None
+    matched_title: str | None = None
+    original_title: str | None = None
+    genres: list[str] = Field(default_factory=list)
+    rating: float | None = None
+    runtime_minutes: int | None = None
+    season_count: int | None = None
+    episode_count: int | None = None
     updated_at: str
 
 
