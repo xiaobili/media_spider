@@ -1,4 +1,4 @@
-# MediaSpider Backend（P0 + M1a + M1b + M2 + M3 + M4 + M5）
+# MediaSpider Backend（P0 + M1a + M1b + M2 + M3 + M4 + M5 + M6）
 
 OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQLite → API / SSE / CLI。
 设计与契约以 `../docs/backend-design.md` 为准。
@@ -22,7 +22,9 @@ OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQL
   `confidence >= auto_threshold` 且未命中硬规则的操作；其余 `review`/`suspect`
   操作留在同一变更单构成可编辑、可再次应用的例外队列。`stats.auto/review`
   为分类快照，操作带 `gate` 字段。
-- **未实现**：定时任务（M6）。
+- **M6**：每库 interval / cron 调度（APScheduler，默认关闭）；计划触发的增量
+  识别在 auto 库链式计划+应用；失败运行 / 变更单可显式重试；终态事件通过
+  Webhook 通知（`PUT /api/settings/notifications`，5 秒超时，失败只告警）。
 
 ## 快速开始
 
@@ -57,6 +59,10 @@ uv run mediaspider library-add --name TV --endpoint ep_xxx --root-path /TV --med
 # 自动模式（M5）：
 # uv run mediaspider library-add --name Movies --endpoint ep_xxx --root-path /Movies \
 #   --media-type movie --apply-policy auto --auto-threshold 90 --review-threshold 60
+# 定时调度（M6，服务启动后生效）：
+# uv run mediaspider library-add --name Movies --endpoint ep_xxx --root-path /Movies \
+#   --media-type movie --apply-policy auto --schedule-enabled \
+#   --schedule-mode interval --interval-minutes 60
 uv run mediaspider provider-set --provider tmdb --api-key "$TMDB_API_KEY"
 uv run mediaspider run --library lib_xxx --scan-mode incremental
 uv run mediaspider run --library lib_xxx --scan-mode full
@@ -76,6 +82,8 @@ uv run mediaspider undo --changeset cs_xxx
 计划 / 应用 / 撤销 API：`POST /api/changesets`、`POST /api/changesets/{id}/apply`、
 `POST /api/changesets/{id}/undo`；模板设置：`GET /api/settings`、`PUT /api/settings/templates`；
 Emby 设置：`PUT /api/settings/emby`（API Key 加密，空串不修改、null 清除）；
+Webhook 设置：`PUT /api/settings/notifications`；
+失败重试：`POST /api/runs/{id}/retry`、`POST /api/changesets/{id}/retry`；
 STRM 播放重定向：`GET /api/stream/{token}`（签名过期返回 410）。
 
 ## 测试与静态检查
@@ -92,7 +100,7 @@ uv run pytest
 - 解析黄金语料：`tests/golden/filenames/*.yml`；
 - Provider / OpenList 契约（respx）：`tests/contracts/`；
 - 真实 OpenList smoke：`tests/live/`（需 `MEDIASPIDER_LIVE_OPENLIST_URL/TOKEN`）；
-- 扫描 / 对账 / 落库 / Runner / 计划 / 执行 / 撤销 / OpenList 流程 / CLI / M1a–M5 验收：`tests/integration/`；
+- 扫描 / 对账 / 落库 / Runner / 计划 / 执行 / 撤销 / OpenList 流程 / CLI / M1a–M6 验收：`tests/integration/`；
 - API 与 OpenAPI 快照：`tests/api/`、`tests/contracts/openapi.json`。
 
 新增解析规则必须补黄金语料；新增 API 必须更新 OpenAPI 快照。
@@ -120,6 +128,7 @@ docker compose up --build
 | `MEDIASPIDER_LOG_LEVEL` | `INFO` | `DEBUG/INFO/WARN/ERROR` |
 | `MEDIASPIDER_TZ` | `Asia/Shanghai` | 展示时区 |
 | `MEDIASPIDER_PUBLIC_BASE_URL` | — | 对外访问地址（如 `https://media.example`）；配置后 STRM 写入绝对 `/api/stream/{token}` URL |
+| `MEDIASPIDER_SCHEDULER_ENABLED` | `true` | 是否启动每库 interval / cron 调度器 |
 
 ## 目录
 

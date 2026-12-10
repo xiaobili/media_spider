@@ -3,7 +3,7 @@
 > 面向个人 NAS 的 OpenList / 本地媒体库刮削与重命名工具
 > 后端：Python 3.12 + FastAPI + SQLAlchemy 2.0 + SQLite
 > 文档状态：设计稿 v0.1 · 2026-12-09
-> 实现状态：P0 + M1a + M1b + M2 + M3 + M4 + M5 已实现（2026-12-10，代码见 `backend/`，任务记录见 `tasks/plan.md`、`tasks/m1b-plan.md`、`tasks/m2-plan.md`、`tasks/m3-plan.md`、`tasks/m4-plan.md`、`tasks/m5-plan.md`）；M6 起未开始。
+> 实现状态：P0 + M1a + M1b + M2 + M3 + M4 + M5 + M6 已实现（2026-12-10，代码见 `backend/`，任务记录见 `tasks/plan.md`、`tasks/m1b-plan.md`、`tasks/m2-plan.md`、`tasks/m3-plan.md`、`tasks/m4-plan.md`、`tasks/m5-plan.md`、`tasks/m6-plan.md`）。
 > 上位文档：`docs/design.md`（产品与总体设计）
 > 本文档负责：模块边界、数据库 DDL、API 契约、流水线算法、适配器语义、错误码、测试与实施顺序。
 
@@ -1012,6 +1012,7 @@ CREATE INDEX idx_backups_op ON backups(op_id);
 | GET | `/api/runs/{id}` | 运行详情 |
 | GET | `/api/runs/{id}/events` | SSE 进度与日志 |
 | POST | `/api/runs/{id}/cancel` | 取消 |
+| POST | `/api/runs/{id}/retry` | 重试 `failed` / `cancelled` / `interrupted` 运行 |
 | POST | `/api/items/{id}/scan` | 单条目扫描运行（`scope_item_id`） |
 
 创建运行请求：
@@ -1167,6 +1168,7 @@ Cache-Control: no-cache
 | PATCH | `/api/changesets/{id}/operations/{op_id}` | 修改目标路径 / 启用禁用 |
 | POST | `/api/changesets/{id}/apply` | 应用（可指定操作子集） |
 | POST | `/api/changesets/{id}/undo` | 撤销（可指定操作子集） |
+| POST | `/api/changesets/{id}/retry` | 重置 enabled 的 failed 操作并重新应用 |
 
 创建请求：
 
@@ -1236,6 +1238,7 @@ Cache-Control: no-cache
 | PUT | `/api/settings/providers` | Provider 密钥 / 优先级 |
 | PUT | `/api/settings/templates` | 命名模板 |
 | PUT | `/api/settings/emby` | Emby 配置 |
+| PUT | `/api/settings/notifications` | Webhook 通知配置 |
 | PUT | `/api/settings/general` | 日志级别、时区、清理策略 |
 
 - 密钥写入后只返回 `configured: true`、`masked: "••••7f2a"`。
@@ -1451,6 +1454,7 @@ interface LibraryDTO {
   write_concurrency: number;
   scan_options: ScanOptionsDTO;
   strm_options: StrmOptionsDTO;
+  schedule: LibraryScheduleDTO;
   enabled: boolean;
   stats: LibraryStatsDTO;
   created_at: string;
@@ -1666,6 +1670,20 @@ interface SettingsDTO {
   providers: ProviderConfigDTO[];
   templates: NamingTemplateDTO[];
   emby: EmbySettingsDTO;
+  notifications: NotificationSettingsDTO | null;
+}
+
+interface NotificationSettingsDTO {
+  webhook_url: string | null;
+  enabled: boolean;
+  configured: boolean;
+}
+
+interface LibraryScheduleDTO {
+  enabled: boolean;
+  mode: "interval" | "cron";
+  interval_minutes: number;
+  cron: string | null;
 }
 ```
 
@@ -1744,6 +1762,7 @@ SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: 
 | GET | `/api/runs/{id}` | 200 | `RunDTO` |
 | GET | `/api/runs/{id}/events` | 200 | `text/event-stream` + `SseEvent` |
 | POST | `/api/runs/{id}/cancel` | 202 | `RunCancelAckDTO` |
+| POST | `/api/runs/{id}/retry` | 202 | `RunAcceptedDTO` |
 | GET | `/api/items` | 200 | `PageDTO<ItemSummaryDTO>` |
 | GET | `/api/items/{id}` | 200 | `ItemDetailDTO` |
 | POST | `/api/items/{id}/scan` | 202 | `RunAcceptedDTO` |
@@ -1754,6 +1773,7 @@ SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: 
 | PATCH | `/api/changesets/{id}/operations/{op_id}` | 200 | `ChangeOpDTO` |
 | POST | `/api/changesets/{id}/apply` | 202 | `ChangeSetAckDTO` |
 | POST | `/api/changesets/{id}/undo` | 202 | `ChangeSetAckDTO` |
+| POST | `/api/changesets/{id}/retry` | 202 | `ChangeSetAckDTO` |
 | GET | `/api/settings` | 200 | `SettingsDTO` |
 | PUT | `/api/settings/providers` | 200 | `ProviderConfigDTO[]` |
 | PUT | `/api/settings/templates` | 200 | `NamingTemplateDTO[]` |
@@ -2385,11 +2405,17 @@ class ScrapeProvider(Protocol):
 
 ### 11.4 调度器（M6）
 
-- APScheduler `AsyncIOScheduler`。
-- 每个库可配置 cron / interval；默认关闭。
-- 默认执行增量识别；自动模式可链式生成并应用变更单。
-- 任务幂等：同一库同一时间只允许一个运行。
-- 失败进入失败队列，可重试；Webhook 通知。
+- APScheduler `AsyncIOScheduler`，MemoryJobStore；启动时按 `libraries.schedule_json`
+  重建 job，库创建 / 更新 / 删除时同步；默认关闭（`enabled=false`）。
+- `MEDIASPIDER_SCHEDULER_ENABLED` 控制是否启动调度器；CLI 不启动。
+- 每个库可配置 interval（分钟）或 5 段 cron；非法配置跳过并记录 warning。
+- 默认执行增量识别；auto 库在 `processed>0` 且无开放变更单时链式生成并应用变更单。
+- 任务幂等：同一库同一时间只允许一个运行；库忙只记日志，下轮重试。
+- 失败运行可通过 `POST /api/runs/{id}/retry` 重试；失败变更单通过
+  `POST /api/changesets/{id}/retry` 重置并应用 failed 操作。
+- 终态事件通过 Webhook 通知（`PUT /api/settings/notifications`）：`run.completed`、
+  `run.failed`、`changeset.applied/partially_applied/failed/undone`；5 秒超时，
+  失败只告警。
 
 ### 11.5 单条目扫描
 
