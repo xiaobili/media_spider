@@ -25,6 +25,8 @@ export const STATUS_META: Record<string, StatusMeta> = {
   missing: { label: '源缺失', tone: 'brown' },
   pending: { label: '待应用', tone: 'blue' },
   running: { label: '执行中', tone: 'blue' },
+  skipped: { label: '已跳过', tone: 'neutral' },
+  undoing: { label: '撤销中', tone: 'blue' },
   undone: { label: '已撤销', tone: 'neutral' },
   partially_applied: { label: '部分应用', tone: 'amber' },
   applied_cs: { label: '已应用', tone: 'green' },
