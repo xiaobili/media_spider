@@ -1,6 +1,7 @@
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 
-import type { RunDTO, RunStatsDTO } from '@/api/types'
+import { ApiError, apiRequest } from '@/api/client'
+import type { MeDTO, RunDTO, RunStatsDTO } from '@/api/types'
 
 export interface RunLogEntry {
   id: string
@@ -89,6 +90,7 @@ export function applyRunEvent(
 export function useRunEvents(runId: Ref<string | null>) {
   const state = shallowRef(initialRunEventState())
   let source: EventSource | null = null
+  let lastAuthProbe = 0
 
   function close(): void {
     source?.close()
@@ -109,6 +111,14 @@ export function useRunEvents(runId: Ref<string | null>) {
           // Ignore malformed SSE frames; EventSource will continue.
         }
         if (type === 'done') close()
+      })
+    }
+    source.onerror = () => {
+      const now = Date.now()
+      if (now - lastAuthProbe < 10_000) return
+      lastAuthProbe = now
+      void apiRequest<MeDTO>('/api/auth/me').catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 401) close()
       })
     }
   }

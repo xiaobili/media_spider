@@ -1,9 +1,27 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { effectScope, nextTick, shallowRef } from 'vue'
+import { flushPromises } from '@vue/test-utils'
 
+vi.mock('@/api/client', () => {
+  class ApiError extends Error {
+    status: number
+    code: string
+
+    constructor(status: number, code: string, message: string) {
+      super(message)
+      this.status = status
+      this.code = code
+    }
+  }
+  return { apiRequest: vi.fn(), ApiError }
+})
+
+import { ApiError, apiRequest } from '@/api/client'
 import type { RunDTO } from '@/api/types'
 import {
   applyRunEvent,
   initialRunEventState,
+  useRunEvents,
   type RunEventState,
 } from '@/composables/useRunEvents'
 
@@ -80,4 +98,44 @@ describe('applyRunEvent', () => {
     expect(state.status).toBe('completed')
     expect(state.done).toBe(true)
   })
+})
+
+it('closes the SSE connection when a probe returns 401', async () => {
+  class FakeEventSource {
+    static instances: FakeEventSource[] = []
+    closed = false
+    onerror: (() => void) | null = null
+
+    constructor(public url: string) {
+      FakeEventSource.instances.push(this)
+    }
+
+    addEventListener(): void {
+      // Listeners are exercised through applyRunEvent directly.
+    }
+
+    close(): void {
+      this.closed = true
+    }
+  }
+  vi.stubGlobal('EventSource', FakeEventSource)
+  vi.mocked(apiRequest).mockRejectedValueOnce(
+    new ApiError(401, 'UNAUTHORIZED', 'expired'),
+  )
+
+  const scope = effectScope()
+  const runId = shallowRef<string | null>('run_1')
+  scope.run(() => useRunEvents(runId))
+  await nextTick()
+
+  const source = FakeEventSource.instances.at(-1)
+  expect(source).toBeDefined()
+  source?.onerror?.()
+  await flushPromises()
+
+  expect(apiRequest).toHaveBeenCalledWith('/api/auth/me')
+  expect(source?.closed).toBe(true)
+
+  scope.stop()
+  vi.unstubAllGlobals()
 })

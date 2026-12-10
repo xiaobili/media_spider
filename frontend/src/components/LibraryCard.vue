@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 
 import type { ItemSummaryDTO, LibraryDTO } from '@/api/types'
@@ -17,6 +17,11 @@ const cover = computed(() => props.items.slice(0, 4))
 const cells = computed(() =>
   Array.from({ length: 4 }, (_value, index) => cover.value[index] ?? null),
 )
+const failedCovers = shallowRef<Set<string>>(new Set())
+
+function failCover(itemId: string): void {
+  failedCovers.value = new Set(failedCovers.value).add(itemId)
+}
 const reviewCount = computed(() => props.library.stats.review_count)
 const typeLabel = computed(() => libraryTypeLabel(props.library.media_type))
 const iconName = computed(() =>
@@ -39,9 +44,8 @@ function open(): void {
 function openReview(event: MouseEvent): void {
   event.stopPropagation()
   void router.push({
-    name: 'library',
+    name: 'review',
     params: { libraryId: props.library.id },
-    query: { tab: 'review' },
   })
 }
 </script>
@@ -67,11 +71,12 @@ function openReview(event: MouseEvent): void {
           >
             <template v-if="item">
               <img
-                v-if="item.poster_url"
+                v-if="item.poster_url && !failedCovers.has(item.id)"
                 :src="item.poster_url"
                 :alt="itemTitle(item)"
                 class="absolute inset-0 h-full w-full object-cover"
                 loading="lazy"
+                @error="failCover(item.id)"
               />
               <span class="relative text-xl font-bold text-white/55">{{ firstChar(itemTitle(item)) }}</span>
             </template>

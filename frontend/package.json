@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
-    "typecheck": "vue-tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "vue-tsc -p tsconfig.app.json --noEmit",
     "test": "vitest",
     "test:run": "vitest run",
     "gen:api": "openapi-typescript ../backend/tests/contracts/openapi.json -o src/api/schema.d.ts"

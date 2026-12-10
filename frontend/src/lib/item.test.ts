@@ -47,6 +47,7 @@ describe('item helpers', () => {
 
   it('builds subtitles for movies, shows, and episodes', () => {
     expect(itemSubtitle(item({ genres: ['科幻', '冒险'] }))).toBe('2024 · 科幻')
+    expect(itemSubtitle(item({}))).toBe('2024 · —')
     expect(
       itemSubtitle(
         item({ kind: 'tv', year: 2023, season_count: 2, episode_count: 16 }),

@@ -13,6 +13,7 @@ import {
 } from '@/api/queries'
 import type {
   CandidateDTO,
+  ChangeSetAckDTO,
   ItemDetailDTO,
   RunAcceptedDTO,
 } from '@/api/types'
@@ -27,6 +28,7 @@ import PreviewPanel from '@/components/PreviewPanel.vue'
 import RenameModal from '@/components/RenameModal.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { artColors } from '@/lib/art'
+import { waitForChangeset } from '@/lib/changesetPoll'
 import {
   confidenceClass,
   confidenceLabel,
@@ -229,9 +231,20 @@ async function toggleIgnore(): Promise<void> {
 async function applyItem(action: 'apply' | 'undo'): Promise<void> {
   if (!item.value) return
   try {
-    await apiRequest(`/api/items/${item.value.id}/${action}`, { method: 'POST' })
-    ui.pushToast(action === 'apply' ? '已开始应用条目' : '已开始撤销条目', 'success')
+    const ack = await apiRequest<ChangeSetAckDTO>(
+      `/api/items/${item.value.id}/${action}`,
+      { method: 'POST' },
+    )
+    ui.pushToast(action === 'apply' ? '正在应用条目…' : '正在撤销条目…', 'info')
+    const result = await waitForChangeset(ack.id)
     await invalidateItem()
+    if (result.status === 'failed') {
+      ui.pushToast('条目操作失败，请查看变更单日志。', 'danger')
+    } else if (result.status === 'partially_applied') {
+      ui.pushToast('条目操作部分完成，请查看变更单。', 'warning')
+    } else {
+      ui.pushToast(action === 'apply' ? '条目已应用' : '条目已撤销', 'success')
+    }
   } catch (error) {
     ui.pushToast(error instanceof Error ? error.message : '操作失败', 'danger')
   }
@@ -533,6 +546,7 @@ function openEpisode(episodeId: string): void {
     <RenameModal
       :open="renameOpen"
       :item="item"
+      :default-target="videoPath"
       @close="renameOpen = false"
       @renamed="invalidateItem"
     />

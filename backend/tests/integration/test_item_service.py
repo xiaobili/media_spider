@@ -168,6 +168,25 @@ async def test_apply_item_selects_subtree_and_required_mkdir(
     assert set(op_ids) == {ops["mkdir"], ops["move"], ops["nfo"]}
 
 
+async def test_apply_item_from_episode_selects_whole_show(
+    database: Database,
+) -> None:
+    ids = await _seed_tree(database)
+    ops = await _add_changeset(
+        database,
+        library_id=ids["library"],
+        show_id=ids["show"],
+        episode_id=ids["episode"],
+        other_id=ids["other"],
+    )
+
+    async with database.session_factory() as db:
+        changeset, op_ids = await item_service.apply_item(db, ids["episode"])
+
+    assert changeset.id == ops["changeset"]
+    assert set(op_ids) == {ops["mkdir"], ops["move"], ops["nfo"]}
+
+
 async def test_apply_item_without_pending_ops_raises_no_changes(
     database: Database,
 ) -> None:
@@ -317,6 +336,25 @@ async def test_rename_same_directory_uses_rename_op(
     assert operations[0].target_path == "/Movie/New Name.mkv"
 
 
+async def test_rename_appends_source_extension_when_target_has_unrelated_dot(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    _, item_id, _ = await _seed_movie_media(database, media)
+
+    async with database.session_factory() as db:
+        changeset, _ = await item_service.rename_item(
+            db, item_id, "/Movies/Movie/Spider-Man 2.1"
+        )
+        operations = list(
+            await db.scalars(
+                select(ChangeOp).where(ChangeOp.changeset_id == changeset.id)
+            )
+        )
+
+    assert operations[-1].target_path == "/Movie/Spider-Man 2.1.mkv"
+
+
 async def test_rename_rejects_tv_and_season(database: Database) -> None:
     ids = await _seed_tree(database)
 
@@ -361,6 +399,24 @@ async def test_rename_rejects_missing_or_multiple_video_files(
         await db.commit()
         with pytest.raises(AppError) as error:
             await item_service.rename_item(db, item_id, "/Movies/Movie/new.mkv")
+    assert error.value.code is ErrorCode.CONFLICT
+
+
+async def test_rename_rejects_missing_video_file(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    _, item_id, _ = await _seed_movie_media(database, media)
+    async with database.session_factory() as db:
+        media_file = await db.scalar(
+            select(MediaFile).where(MediaFile.item_id == item_id)
+        )
+        assert media_file is not None
+        await db.delete(media_file)
+        await db.commit()
+        with pytest.raises(AppError) as error:
+            await item_service.rename_item(db, item_id, "/Movies/Movie/new.mkv")
+
     assert error.value.code is ErrorCode.CONFLICT
 
 

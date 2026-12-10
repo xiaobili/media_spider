@@ -303,6 +303,46 @@ def test_item_detail_has_metadata_children_files_candidates(
     assert episode_body["files"][0]["role"] == "video"
 
 
+def test_item_detail_reports_tv_counts(
+    client: TestClient, items: dict[str, str]
+) -> None:
+    show = client.get(f"/api/items/{items['show']}")
+
+    assert show.status_code == 200
+    assert show.json()["season_count"] == 1
+    assert show.json()["episode_count"] == 2
+
+
+def test_item_detail_counts_flat_tv_episodes(
+    client: TestClient, settings, library: dict[str, str]
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Flat Show",
+        title="Flat Show",
+        status="matched",
+    )
+    for episode_number in (1, 2):
+        _insert_item(
+            settings.db_path,
+            library["library_id"],
+            kind="episode",
+            path=f"/Flat Show/e{episode_number:02d}.mkv",
+            parent_id=show,
+            season=1,
+            episode=episode_number,
+            status="parsed",
+        )
+
+    response = client.get(f"/api/items/{show}")
+
+    assert response.status_code == 200
+    assert response.json()["season_count"] == 1
+    assert response.json()["episode_count"] == 2
+
+
 def test_scan_episode_is_rejected(
     client: TestClient, auth_headers: dict[str, str], items: dict[str, str]
 ) -> None:

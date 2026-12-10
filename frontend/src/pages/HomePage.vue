@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useQueries } from '@tanstack/vue-query'
+import { useQueries, useQueryClient } from '@tanstack/vue-query'
 import { useRouter } from 'vue-router'
 
 import { apiRequest } from '@/api/client'
 import { useLibrariesQuery } from '@/api/queries'
-import type { ItemSummaryDTO, PageOf } from '@/api/types'
+import type {
+  ItemSummaryDTO,
+  PageOf,
+  RunAcceptedDTO,
+} from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import Icon from '@/components/Icon.vue'
 import LibraryCard from '@/components/LibraryCard.vue'
@@ -14,6 +18,7 @@ import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()
 const router = useRouter()
+const queryClient = useQueryClient()
 const librariesQuery = useLibrariesQuery()
 const libraries = computed(() => librariesQuery.data.value?.items ?? [])
 
@@ -51,6 +56,63 @@ function openItem(item: ItemSummaryDTO): void {
 
 function openLibrary(libraryId: string): void {
   void router.push({ name: 'library', params: { libraryId } })
+}
+
+async function startItemAction(
+  action: 'scan' | 'rescrape',
+  item: ItemSummaryDTO,
+): Promise<void> {
+  try {
+    const run = await apiRequest<RunAcceptedDTO>(
+      `/api/items/${item.id}/${action}`,
+      { method: 'POST' },
+    )
+    ui.pushToast(action === 'scan' ? '已开始扫描本条目' : '已开始重新刮削', 'info')
+    await router.push({ name: 'activity', query: { run: run.id } })
+  } catch (error) {
+    ui.pushToast(error instanceof Error ? error.message : '操作失败', 'danger')
+  }
+}
+
+async function planItem(item: ItemSummaryDTO): Promise<void> {
+  try {
+    const changeset = await apiRequest<{ id: string }>('/api/changesets', {
+      method: 'POST',
+      body: { library_id: item.library_id, item_ids: [item.id] },
+    })
+    ui.pushToast('变更单已生成', 'success')
+    await router.push({
+      name: 'review',
+      params: { libraryId: item.library_id, changesetId: changeset.id },
+    })
+  } catch (error) {
+    ui.pushToast(error instanceof Error ? error.message : '生成变更单失败', 'danger')
+  }
+}
+
+async function ignoreItem(item: ItemSummaryDTO): Promise<void> {
+  try {
+    await apiRequest(`/api/items/${item.id}/ignore`, { method: 'POST' })
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['items'] }),
+      queryClient.invalidateQueries({ queryKey: ['libraries'] }),
+    ])
+    ui.pushToast('已忽略条目', 'success')
+  } catch (error) {
+    ui.pushToast(error instanceof Error ? error.message : '忽略失败', 'danger')
+  }
+}
+
+function handleAction(payload: { type: string; item: ItemSummaryDTO }): void {
+  const { type, item } = payload
+  if (type === 'open') openItem(item)
+  else if (type === 'scan') void startItemAction('scan', item)
+  else if (type === 'rescrape') void startItemAction('rescrape', item)
+  else if (type === 'plan') void planItem(item)
+  else if (type === 'ignore') void ignoreItem(item)
+  else if (type === 'rename') {
+    void router.push({ name: 'item', params: { itemId: item.id } })
+  }
 }
 </script>
 
@@ -105,9 +167,10 @@ function openLibrary(libraryId: string): void {
         title="最近入库"
         subtitle="跨媒体库最近发现的条目"
         :items="recentItems"
-        :library="libraries[0]"
+        :libraries="libraries"
         @see-all="ui.openSearch()"
         @open="openItem"
+        @action="handleAction"
       />
       <PosterRow
         v-for="(library, index) in libraries"
@@ -118,6 +181,7 @@ function openLibrary(libraryId: string): void {
         :library="library"
         @see-all="openLibrary(library.id)"
         @open="openItem"
+        @action="handleAction"
       />
     </template>
   </div>

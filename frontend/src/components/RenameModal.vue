@@ -3,11 +3,16 @@ import { shallowRef, watch } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 
 import { apiRequest } from '@/api/client'
-import type { ItemDetailDTO } from '@/api/types'
+import type { ChangeSetAckDTO, ItemDetailDTO } from '@/api/types'
 import Icon from '@/components/Icon.vue'
+import { waitForChangeset } from '@/lib/changesetPoll'
 import { useUiStore } from '@/stores/ui'
 
-const props = defineProps<{ open: boolean; item: ItemDetailDTO | null }>()
+const props = defineProps<{
+  open: boolean
+  item: ItemDetailDTO | null
+  defaultTarget?: string
+}>()
 const emit = defineEmits<{ close: []; renamed: [] }>()
 
 const ui = useUiStore()
@@ -17,10 +22,10 @@ const pending = shallowRef(false)
 const error = shallowRef<string | null>(null)
 
 watch(
-  () => [props.open, props.item] as const,
+  () => [props.open, props.item, props.defaultTarget] as const,
   () => {
     if (!props.open) return
-    target.value = props.item?.display_path ?? ''
+    target.value = props.defaultTarget || props.item?.display_path || ''
     error.value = null
   },
   { immediate: true },
@@ -35,10 +40,15 @@ async function submit(): Promise<void> {
   pending.value = true
   error.value = null
   try {
-    await apiRequest(`/api/items/${props.item.id}/rename`, {
-      method: 'POST',
-      body: { target_path: target.value.trim() },
-    })
+    const ack = await apiRequest<ChangeSetAckDTO>(
+      `/api/items/${props.item.id}/rename`,
+      {
+        method: 'POST',
+        body: { target_path: target.value.trim() },
+      },
+    )
+    ui.pushToast('正在重命名…', 'info')
+    const result = await waitForChangeset(ack.id)
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['item'] }),
       queryClient.invalidateQueries({ queryKey: ['item-tree'] }),
@@ -46,7 +56,13 @@ async function submit(): Promise<void> {
       queryClient.invalidateQueries({ queryKey: ['items'] }),
       queryClient.invalidateQueries({ queryKey: ['libraries'] }),
     ])
-    ui.pushToast('已提交重命名变更单', 'success')
+    if (result.status === 'failed') {
+      ui.pushToast('重命名失败，请查看变更单日志。', 'danger')
+    } else if (result.status === 'partially_applied') {
+      ui.pushToast('重命名部分完成，请查看变更单。', 'warning')
+    } else {
+      ui.pushToast('重命名完成', 'success')
+    }
     emit('renamed')
     emit('close')
   } catch (cause) {

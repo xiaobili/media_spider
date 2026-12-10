@@ -20,6 +20,10 @@ export interface LibraryFormState {
   writeConcurrency: string
   templateId: string
   metadataTarget: FormMetadataTarget
+  mirror: { endpoint_id: string; root_path: string } | null
+  strmTargets: Array<{ endpoint_id: string; root_path: string }>
+  urlStrategy: 'direct' | 'resolver'
+  contentTemplate: string
   scheduleEnabled: boolean
   scheduleMode: FormScheduleMode
   intervalMinutes: string
@@ -38,6 +42,10 @@ export function emptyLibraryForm(): LibraryFormState {
     writeConcurrency: '4',
     templateId: '',
     metadataTarget: 'both',
+    mirror: null,
+    strmTargets: [],
+    urlStrategy: 'resolver',
+    contentTemplate: '{{ playback_url }}\n',
     scheduleEnabled: false,
     scheduleMode: 'interval',
     intervalMinutes: '60',
@@ -57,10 +65,15 @@ export function formFromLibrary(library: LibraryDTO): LibraryFormState {
     writeConcurrency: String(library.write_concurrency),
     templateId: library.naming_template_id ?? '',
     metadataTarget: library.strm_options.metadata_target ?? 'both',
-    scheduleEnabled: library.schedule.enabled,
-    scheduleMode: library.schedule.mode,
-    intervalMinutes: String(library.schedule.interval_minutes),
-    cron: library.schedule.cron ?? '',
+    mirror: library.strm_options.mirror ?? null,
+    strmTargets: library.strm_options.strm_targets ?? [],
+    urlStrategy: library.strm_options.url_strategy ?? 'resolver',
+    contentTemplate:
+      library.strm_options.content_template ?? '{{ playback_url }}\n',
+    scheduleEnabled: (library.schedule ?? { enabled: false }).enabled,
+    scheduleMode: library.schedule?.mode ?? 'interval',
+    intervalMinutes: String(library.schedule?.interval_minutes ?? 60),
+    cron: library.schedule?.cron ?? '',
   }
 }
 
@@ -104,10 +117,10 @@ export function validateLibraryForm(
 function strmOptions(form: LibraryFormState) {
   return {
     metadata_target: form.metadataTarget,
-    mirror: null,
-    strm_targets: [],
-    url_strategy: 'resolver' as const,
-    content_template: '{{ playback_url }}\n',
+    mirror: form.mirror,
+    strm_targets: form.strmTargets,
+    url_strategy: form.urlStrategy,
+    content_template: form.contentTemplate,
   }
 }
 
@@ -135,6 +148,7 @@ export function libraryCreatePayload(
     write_concurrency: Number(form.writeConcurrency),
     strm_options: strmOptions(form),
     schedule: schedulePayload(form),
+    enabled: true,
   }
 }
 

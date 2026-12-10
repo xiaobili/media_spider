@@ -38,6 +38,6 @@ export function itemSubtitle(item: ItemSummaryDTO): string {
   }
   if (item.kind === 'season') return `第 ${item.season ?? '—'} 季`
   if (item.kind === 'episode') return `${year} · ${episodeLabel(item)}`
-  const genre = item.genres[0] ?? '剧情'
+  const genre = item.genres?.[0] ?? '—'
   return `${year} · ${genre}`
 }

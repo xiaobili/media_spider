@@ -168,10 +168,11 @@ async def apply_item(
     item = await db.get(MediaItem, item_id)
     if item is None:
         raise NotFoundError("条目不存在")
-    subtree = await collect_subtree(db, item_id)
+    top = await top_item(db, item)
+    subtree = await collect_subtree(db, top.id)
     selected = await _select_subtree_ops(
         db,
-        library_id=item.library_id,
+        library_id=top.library_id,
         item_ids=[entry.id for entry in subtree],
         status=OpStatus.PENDING.value,
         changeset_statuses=[
@@ -191,10 +192,11 @@ async def undo_item(
     item = await db.get(MediaItem, item_id)
     if item is None:
         raise NotFoundError("条目不存在")
-    subtree = await collect_subtree(db, item_id)
+    top = await top_item(db, item)
+    subtree = await collect_subtree(db, top.id)
     selected = await _select_subtree_ops(
         db,
-        library_id=item.library_id,
+        library_id=top.library_id,
         item_ids=[entry.id for entry in subtree],
         status=OpStatus.APPLIED.value,
         changeset_statuses=[
@@ -220,9 +222,24 @@ def _relative_target(library: Library, target_path: str) -> str:
     return "/" + relative
 
 
+VIDEO_EXTENSIONS = {
+    ".mkv",
+    ".mp4",
+    ".avi",
+    ".ts",
+    ".m2ts",
+    ".mov",
+    ".wmv",
+    ".webm",
+    ".flv",
+    ".iso",
+}
+
+
 def _ensure_extension(target: str, source: str) -> str:
     target_name = target.rpartition("/")[2]
-    if "." in target_name:
+    lowered = target_name.lower()
+    if any(lowered.endswith(extension) for extension in VIDEO_EXTENSIONS):
         return target
     source_name = source.rpartition("/")[2]
     if "." not in source_name:

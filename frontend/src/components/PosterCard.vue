@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, shallowRef, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef } from 'vue'
 
 import type { ItemSummaryDTO, LibraryDTO } from '@/api/types'
 import Icon from '@/components/Icon.vue'
@@ -9,7 +9,8 @@ import { itemSubtitle, itemTitle, kindLabel } from '@/lib/item'
 
 const props = defineProps<{
   item: ItemSummaryDTO
-  library: LibraryDTO
+  library?: LibraryDTO
+  libraries?: LibraryDTO[]
   selectionMode?: boolean
   selected?: boolean
 }>()
@@ -22,6 +23,11 @@ const emit = defineEmits<{
 
 const card = useTemplateRef<HTMLElement>('card')
 const menuOpen = shallowRef(false)
+const resolvedLibrary = computed(
+  () =>
+    props.library ??
+    props.libraries?.find((entry) => entry.id === props.item.library_id),
+)
 const badgeStatuses = new Set([
   'needs_review',
   'planned',
@@ -63,7 +69,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
     <button
       class="block w-full cursor-pointer text-left"
       type="button"
-      :aria-label="`${itemTitle(item)}，${item.year ?? ''}，${kindLabel(item, library)}`"
+      :aria-label="`${itemTitle(item)}，${item.year ?? ''}，${kindLabel(item, resolvedLibrary)}`"
       @click="onMainClick"
     >
       <div class="relative transition group-hover/poster:-translate-y-0.5 group-hover/poster:shadow-[0_16px_34px_rgba(0,0,0,0.5)]">
@@ -71,7 +77,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
           :item-id="item.id"
           :title="itemTitle(item)"
           :poster-url="item.poster_url"
-          :kind-label="kindLabel(item, library)"
+          :kind-label="kindLabel(item, resolvedLibrary)"
         />
         <StatusBadge
           v-if="badgeStatuses.has(item.status)"

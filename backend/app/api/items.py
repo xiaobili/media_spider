@@ -162,7 +162,7 @@ async def _counts_for_tops(
             episode.season for episode in episodes if episode.season is not None
         }
         counts[item_id] = (
-            len(season_numbers) if season_numbers else (1 if episodes else 0),
+            len(season_numbers) if season_numbers else 1,
             len(episodes),
         )
     return counts
@@ -248,7 +248,8 @@ async def _detail(db: AsyncSession, item: MediaItem, library: Library) -> ItemDe
             .order_by(Candidate.score.desc())
         )
     ).all()
-    summary = _summary(item, library)
+    counts = await _counts_for_tops(db, [item])
+    summary = _summary(item, library, counts)
     return ItemDetailDTO(
         **summary.model_dump(),
         metadata=_metadata(item),

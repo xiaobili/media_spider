@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 
 import { artColors, firstChar } from '@/lib/art'
 
@@ -13,6 +13,13 @@ const props = defineProps<{
 const failed = shallowRef(false)
 const colors = computed(() => artColors(props.itemId))
 const showImage = computed(() => Boolean(props.posterUrl) && !failed.value)
+
+watch(
+  () => props.posterUrl,
+  () => {
+    failed.value = false
+  },
+)
 </script>
 
 <template>

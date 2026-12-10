@@ -68,7 +68,9 @@ const items = computed(
 const displayItems = computed(() =>
   filterItems(items.value, {
     filter: filter.value,
-    q: debouncedQ.value,
+    // The server query already matched title/original/aliases; re-filtering
+    // here would drop alias-only matches because summaries do not expose aliases.
+    q: '',
     sort: sort.value,
   }),
 )
@@ -399,6 +401,17 @@ watch(libraryId, () => {
         <div v-if="itemsQuery.isPending.value" class="flex items-center gap-2 py-16 text-sm text-base-content/50">
           <span class="loading loading-spinner loading-sm"></span> 加载条目…
         </div>
+
+        <EmptyState
+          v-else-if="itemsQuery.isError.value"
+          title="加载条目失败"
+          text="无法从后端读取条目。检查服务状态后重试。"
+        >
+          <template #icon><Icon name="alert" :size="24" /></template>
+          <button class="btn btn-outline btn-sm" type="button" @click="itemsQuery.refetch()">
+            重试
+          </button>
+        </EmptyState>
 
         <EmptyState
           v-else-if="!displayItems.length"

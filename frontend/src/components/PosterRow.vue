@@ -9,7 +9,8 @@ defineProps<{
   title: string
   subtitle?: string
   items: ItemSummaryDTO[]
-  library: LibraryDTO
+  library?: LibraryDTO
+  libraries?: LibraryDTO[]
 }>()
 
 const emit = defineEmits<{
@@ -61,6 +62,7 @@ function scroll(direction: number): void {
           :key="item.id"
           :item="item"
           :library="library"
+          :libraries="libraries"
           @open="emit('open', $event)"
           @action="emit('action', $event)"
         />

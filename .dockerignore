@@ -4,7 +4,7 @@
 data
 docs
 tasks
-*.png
+/media_spider.png
 frontend-prototype.html
 openlist-api-llms.txt
 openlist-token.toml

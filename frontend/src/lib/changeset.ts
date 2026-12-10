@@ -35,7 +35,9 @@ export function opLabel(op: ChangeOpDTO): string {
 }
 
 export function groupOperations(changeset: ChangeSetDTO): ReviewGroup[] {
-  const byId = new Map(changeset.items.map((item) => [item.id, item]))
+  const byId = new Map(
+    (changeset.items ?? []).map((item) => [item.id, item]),
+  )
 
   function findTop(itemId: string | null): ItemSummaryDTO | null {
     let current = itemId ? byId.get(itemId) : undefined

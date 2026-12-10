@@ -83,10 +83,10 @@ describe('libraryForm', () => {
       scan_options: {},
       strm_options: {
         metadata_target: 'source',
-        mirror: null,
-        strm_targets: [],
-        url_strategy: 'resolver',
-        content_template: '{{ playback_url }}\n',
+        mirror: { endpoint_id: 'ep_2', root_path: '/mirror' },
+        strm_targets: [{ endpoint_id: 'ep_3', root_path: '/strm' }],
+        url_strategy: 'direct',
+        content_template: '{{ playback_url }}',
       },
       schedule: {
         enabled: false,
@@ -104,7 +104,7 @@ describe('libraryForm', () => {
       },
       created_at: '',
       updated_at: '',
-    } as LibraryDTO
+    } as unknown as LibraryDTO
 
     const form = formFromLibrary(library)
     const payload = libraryUpdatePayload(form)
@@ -114,6 +114,13 @@ describe('libraryForm', () => {
       name: 'Movies',
       root_path: '/Movies',
       apply_policy: 'review_all',
+    })
+    expect(payload.strm_options).toEqual({
+      metadata_target: 'source',
+      mirror: { endpoint_id: 'ep_2', root_path: '/mirror' },
+      strm_targets: [{ endpoint_id: 'ep_3', root_path: '/strm' }],
+      url_strategy: 'direct',
+      content_template: '{{ playback_url }}',
     })
   })
 })
