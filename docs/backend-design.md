@@ -3,7 +3,7 @@
 > 面向个人 NAS 的 OpenList / 本地媒体库刮削与重命名工具
 > 后端：Python 3.12 + FastAPI + SQLAlchemy 2.0 + SQLite
 > 文档状态：设计稿 v0.1 · 2026-12-09
-> 实现状态：P0 + M1a + M1b + M2 + M3 + M4 已实现（2026-12-10，代码见 `backend/`，任务记录见 `tasks/plan.md`、`tasks/m1b-plan.md`、`tasks/m2-plan.md`、`tasks/m3-plan.md`、`tasks/m4-plan.md`）；M5 起未开始。
+> 实现状态：P0 + M1a + M1b + M2 + M3 + M4 + M5 已实现（2026-12-10，代码见 `backend/`，任务记录见 `tasks/plan.md`、`tasks/m1b-plan.md`、`tasks/m2-plan.md`、`tasks/m3-plan.md`、`tasks/m4-plan.md`、`tasks/m5-plan.md`）；M6 起未开始。
 > 上位文档：`docs/design.md`（产品与总体设计）
 > 本文档负责：模块边界、数据库 DDL、API 契约、流水线算法、适配器语义、错误码、测试与实施顺序。
 
@@ -1587,6 +1587,7 @@ interface ChangeOpDTO {
   source_path: string | null;
   target_path: string | null;
   confidence: number | null;
+  gate: "auto" | "review" | "suspect" | null;
   reason: string | null;
   status: ChangeOpStatus;
   error: string | null;
@@ -2197,6 +2198,21 @@ class PlaybackUrlResolver(Protocol):
   - `POST /Items/{ItemId}/Refresh`（定向，推荐）。
 - 失败只记录告警，不影响应用结果。
 - v1.0：拉取 Emby 条目与预期比对，报告缺失 / 命名异常。
+
+### 8.9 置信度门控（M5）
+
+- 计划阶段为每个操作写入顶层条目的 `confidence`、`gate_status` 与 `gate_hard_rule`。
+- `apply_policy=auto` 时按阈值分类为 `auto` / `review` / `suspect`，写入
+  `change_ops.payload_json.gate`；`review_all` 全部为 `review`。
+- 自动应用：创建变更单后立即应用 `gate=auto` 的子集；库忙则保持 `planned`，
+  可稍后整体应用。完整成功为 `applied`，仍有 pending 为 `partially_applied`。
+- 例外队列：`pending` 且 `gate∈{review,suspect}` 的操作；`partially_applied`
+  下仍可 PATCH 路径/启停并重新预检，随后 `POST /apply` 应用剩余操作。
+- `stats.auto` / `stats.review` 是分类快照：操作应用后仍保留 gate 并继续计数。
+- 硬规则绝对优先：`gate_status` 不是 `matched/planned/applied`，或本地与 Provider
+  年份相差 > 2，即使 confidence=100 也不自动。
+- 单个操作失败保留 `failed`；后台整体异常且仍有 pending 操作时为
+  `partially_applied`，保证队列可继续处理。
 
 ---
 
@@ -2876,6 +2892,10 @@ services:
   "review": 9
 }
 ```
+
+- `selected` 是当前 pending 操作数。
+- `auto` / `review` 是创建时的分类快照：按 `payload_json.gate` 统计，操作被应用 / 失败后仍保留 gate 并继续计数。
+- `suspect` 计入 `review`，具体值见每个操作的 `gate` 字段。
 
 ### A.6 `write_concurrency`（媒体库）
 

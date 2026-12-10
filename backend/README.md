@@ -1,4 +1,4 @@
-# MediaSpider Backend（P0 + M1a + M1b + M2 + M3 + M4）
+# MediaSpider Backend（P0 + M1a + M1b + M2 + M3 + M4 + M5）
 
 OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQLite → API / SSE / CLI。
 设计与契约以 `../docs/backend-design.md` 为准。
@@ -18,7 +18,11 @@ OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQL
   播放 token（配置 `MEDIASPIDER_PUBLIC_BASE_URL` 后写入绝对
   `GET /api/stream/{token}`，302 到当前播放地址；`direct` 在应用时解析）；
   应用完成后按库映射定向或全库刷新 Emby（API Key 加密存储，失败只告警）。
-- **未实现**：自动应用阈值（M5）、定时任务（M6）。
+- **M5**：置信度门控。`apply_policy=auto` 的库在创建变更单时立即应用
+  `confidence >= auto_threshold` 且未命中硬规则的操作；其余 `review`/`suspect`
+  操作留在同一变更单构成可编辑、可再次应用的例外队列。`stats.auto/review`
+  为分类快照，操作带 `gate` 字段。
+- **未实现**：定时任务（M6）。
 
 ## 快速开始
 
@@ -50,6 +54,9 @@ uv run mediaspider endpoint-add --name local --base-url /media --kind local
 # uv run mediaspider endpoint-add --name openlist --base-url http://192.168.1.8:5244 \
 #   --kind openlist --token "$OPENLIST_TOKEN" --consistency-timeout 45
 uv run mediaspider library-add --name TV --endpoint ep_xxx --root-path /TV --media-type tv
+# 自动模式（M5）：
+# uv run mediaspider library-add --name Movies --endpoint ep_xxx --root-path /Movies \
+#   --media-type movie --apply-policy auto --auto-threshold 90 --review-threshold 60
 uv run mediaspider provider-set --provider tmdb --api-key "$TMDB_API_KEY"
 uv run mediaspider run --library lib_xxx --scan-mode incremental
 uv run mediaspider run --library lib_xxx --scan-mode full
@@ -61,6 +68,8 @@ uv run mediaspider undo --changeset cs_xxx
 
 `run` 会输出最终状态与统计 JSON；无 Provider 密钥时不会崩溃，条目会进入 `needs_review`。
 `plan` 按当前条目快照生成变更单并输出操作列表摘要；全部已是目标态时返回 `NO_CHANGES`。
+`plan` 在 `apply_policy=auto` 的库会立即应用高分操作并输出终态与
+`auto_apply=started|skipped_busy|none`；低分操作保留在变更单中。
 `apply` / `undo` 执行并轮询到终态；部分失败时分别返回 `partially_applied`。
 
 单条目扫描可通过 API：`POST /api/items/{id}/scan`。
@@ -83,7 +92,7 @@ uv run pytest
 - 解析黄金语料：`tests/golden/filenames/*.yml`；
 - Provider / OpenList 契约（respx）：`tests/contracts/`；
 - 真实 OpenList smoke：`tests/live/`（需 `MEDIASPIDER_LIVE_OPENLIST_URL/TOKEN`）；
-- 扫描 / 对账 / 落库 / Runner / 计划 / 执行 / 撤销 / OpenList 流程 / CLI / M1a–M4 验收：`tests/integration/`；
+- 扫描 / 对账 / 落库 / Runner / 计划 / 执行 / 撤销 / OpenList 流程 / CLI / M1a–M5 验收：`tests/integration/`；
 - API 与 OpenAPI 快照：`tests/api/`、`tests/contracts/openapi.json`。
 
 新增解析规则必须补黄金语料；新增 API 必须更新 OpenAPI 快照。
