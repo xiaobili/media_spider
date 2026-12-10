@@ -12,6 +12,7 @@ from app.core.config import Settings
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
 from app.db.session import Database
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
+from app.services import emby_service
 from app.services.backup_service import BackupStore
 from app.services.endpoint_service import build_adapter
 
@@ -78,6 +79,8 @@ class ApplyManager:
                     await executor.undo(changeset_id, op_ids)
             finally:
                 await close_adapter(adapter)
+            if action == "apply":
+                await emby_service.refresh_after_apply(self.database, library.id)
         except Exception as exc:
             logger.exception(
                 "changeset execution failed",

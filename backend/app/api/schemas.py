@@ -535,6 +535,24 @@ class EmbySettingsDTO(BaseModel):
     library_mappings: list[EmbyLibraryMappingDTO]
 
 
+class EmbySettingsUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = None
+    # Empty string keeps the stored key; null clears it; omitted leaves it alone.
+    api_key: str | None = ""
+    library_mappings: list[EmbyLibraryMappingDTO] | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _validate_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+
 class SettingsDTO(BaseModel):
     general: GeneralSettingsDTO
     providers: list[ProviderConfigDTO]

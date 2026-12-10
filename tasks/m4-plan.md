@@ -53,7 +53,7 @@ Source spec: `docs/backend-design.md` §8.7、§8.8、§7.1–7.5、附录 A.2/A
 - [x] Task 4: 播放 token 与 /api/stream
   - Verify: `uv run pytest tests/api/test_stream.py tests/unit/test_playback.py`
   - Deps: 1
-- [ ] Task 5: Emby 刷新与设置
+- [x] Task 5: Emby 刷新与设置
   - Verify: `uv run pytest tests/contracts/test_emby.py tests/api/test_settings_emby.py`
   - Deps: 3
 

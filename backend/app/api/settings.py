@@ -8,10 +8,18 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import AuthContext, get_db_session, require_csrf, require_user
+from app.api.deps import (
+    AuthContext,
+    get_cipher,
+    get_db_session,
+    require_csrf,
+    require_user,
+)
 from app.api.schemas import (
     CleanupSettingsDTO,
+    EmbyLibraryMappingDTO,
     EmbySettingsDTO,
+    EmbySettingsUpdateDTO,
     GeneralSettingsDTO,
     LogLevelLiteral,
     MediaTypeLiteral,
@@ -25,7 +33,7 @@ from app.core.config import Settings
 from app.core.crypto import SecretCipher, mask_secret
 from app.db.models import NamingTemplate, ProviderConfig
 from app.domain.enums import MediaType, ProviderName
-from app.services import naming_service
+from app.services import emby_service, naming_service
 from app.services.naming_service import TemplateInput
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -80,6 +88,23 @@ def _provider_dto(
     )
 
 
+def _emby_dto(config: emby_service.EmbyConfig, cipher: SecretCipher | None) -> EmbySettingsDTO:
+    api_key = emby_service.decrypt_api_key(cipher, config)
+    return EmbySettingsDTO(
+        base_url=config.base_url,
+        api_key_configured=bool(config.api_key_enc),
+        api_key_masked=mask_secret(api_key),
+        library_mappings=[
+            EmbyLibraryMappingDTO(
+                library_id=mapping["library_id"],
+                emby_library=mapping["emby_library"],
+                emby_item_id=mapping["emby_item_id"],
+            )
+            for mapping in config.library_mappings
+        ],
+    )
+
+
 @router.get("", response_model=SettingsDTO)
 async def get_settings(
     request: Request,
@@ -103,6 +128,8 @@ async def get_settings(
     if log_level not in _LOG_LEVELS:
         log_level = "info"
 
+    emby_config = await emby_service.load_config(db)
+
     return SettingsDTO(
         general=GeneralSettingsDTO(
             log_level=cast(LogLevelLiteral, log_level),
@@ -115,13 +142,34 @@ async def get_settings(
         ),
         providers=providers,
         templates=[_template_dto(row) for row in templates],
-        emby=EmbySettingsDTO(
-            base_url=None,
-            api_key_configured=False,
-            api_key_masked=None,
-            library_mappings=[],
-        ),
+        emby=_emby_dto(emby_config, cipher),
     )
+
+
+@router.put("/emby", response_model=EmbySettingsDTO)
+async def put_emby(
+    payload: EmbySettingsUpdateDTO,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+    cipher: SecretCipher = Depends(get_cipher),
+) -> EmbySettingsDTO:
+    config = await emby_service.load_config(db)
+    updates = payload.model_dump(exclude_unset=True)
+
+    if "base_url" in updates:
+        config.base_url = payload.base_url
+    if "api_key" in updates:
+        if payload.api_key is None:
+            config.api_key_enc = None
+        elif payload.api_key != "":
+            config.api_key_enc = cipher.encrypt(payload.api_key)
+    if "library_mappings" in updates and payload.library_mappings is not None:
+        config.library_mappings = [
+            mapping.model_dump() for mapping in payload.library_mappings
+        ]
+
+    await emby_service.save_config(db, config)
+    return _emby_dto(config, cipher)
 
 
 @router.put("/templates", response_model=list[NamingTemplateDTO])
