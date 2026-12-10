@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import AppError, ErrorCode
 from app.db.models import ChangeSet, Library, Run
 from app.db.session import Database
 from app.services import changeset_service, run_service
@@ -17,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 RUN_TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 CHANGESET_TERMINAL = {"applied", "partially_applied", "failed", "undone"}
+GLOBAL_BUSY_WAIT_SECONDS = 600.0
+GLOBAL_BUSY_POLL_SECONDS = 2.0
 
 
 async def has_open_changeset(db: AsyncSession, library_id: str) -> bool:
@@ -31,26 +34,103 @@ async def has_open_changeset(db: AsyncSession, library_id: str) -> bool:
     return changeset is not None
 
 
+async def _active_run_counts(database: Database, library_id: str) -> tuple[int, int]:
+    async with database.session_factory() as db:
+        library_active = await db.scalar(
+            select(func.count())
+            .select_from(Run)
+            .where(
+                Run.library_id == library_id,
+                Run.status.in_(["queued", "running"]),
+            )
+        )
+        global_active = await db.scalar(
+            select(func.count())
+            .select_from(Run)
+            .where(Run.status.in_(["queued", "running"]))
+        )
+    return int(library_active or 0), int(global_active or 0)
+
+
+async def wait_for_capacity(
+    database: Database,
+    library_id: str,
+    *,
+    max_wait_seconds: float = GLOBAL_BUSY_WAIT_SECONDS,
+) -> bool:
+    """Wait for global run capacity; return False if this library is busy."""
+    deadline = time.monotonic() + max_wait_seconds
+    while True:
+        library_active, global_active = await _active_run_counts(database, library_id)
+        if library_active:
+            return False
+        if global_active == 0:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(GLOBAL_BUSY_POLL_SECONDS, remaining))
+
+
 async def wait_for_run(
     database: Database, run_id: str, *, poll_interval: float = 1.0
-) -> Run:
+) -> Run | None:
     while True:
         async with database.session_factory() as db:
             run = await db.get(Run, run_id)
-        if run is not None and run.status in RUN_TERMINAL:
+        if run is None:
+            return None
+        if run.status in RUN_TERMINAL:
             return run
         await asyncio.sleep(poll_interval)
 
 
 async def wait_for_changeset(
     database: Database, changeset_id: str, *, poll_interval: float = 0.2
-) -> ChangeSet:
+) -> ChangeSet | None:
     while True:
         async with database.session_factory() as db:
             changeset = await db.get(ChangeSet, changeset_id)
-        if changeset is not None and changeset.status in CHANGESET_TERMINAL:
+        if changeset is None:
+            return None
+        if changeset.status in CHANGESET_TERMINAL:
             return changeset
         await asyncio.sleep(poll_interval)
+
+
+async def _create_scheduled_run(
+    database: Database, library_id: str, settings: Settings
+) -> Run | None:
+    while True:
+        try:
+            async with database.session_factory() as db:
+                return await run_service.create_run(
+                    db,
+                    library_id=library_id,
+                    scan_mode="incremental",
+                    max_concurrent_runs=settings.max_concurrent_runs,
+                )
+        except AppError as exc:
+            if exc.code is not ErrorCode.RUN_ACTIVE:
+                logger.warning(
+                    "scheduled run skipped",
+                    extra={
+                        "event": "automation.run.skipped",
+                        "library_id": library_id,
+                        "code": exc.code.value,
+                    },
+                )
+                return None
+            if not await wait_for_capacity(database, library_id):
+                logger.warning(
+                    "scheduled run skipped: run capacity unavailable",
+                    extra={
+                        "event": "automation.run.skipped",
+                        "library_id": library_id,
+                        "code": exc.code.value,
+                    },
+                )
+                return None
 
 
 async def run_library_once(
@@ -69,27 +149,14 @@ async def run_library_once(
                 return None
             apply_policy = library.apply_policy
 
-        try:
-            async with database.session_factory() as db:
-                run = await run_service.create_run(
-                    db,
-                    library_id=library_id,
-                    scan_mode="incremental",
-                    max_concurrent_runs=settings.max_concurrent_runs,
-                )
-        except AppError as exc:
-            logger.warning(
-                "scheduled run skipped",
-                extra={
-                    "event": "automation.run.skipped",
-                    "library_id": library_id,
-                    "code": exc.code.value,
-                },
-            )
+        run = await _create_scheduled_run(database, library_id, settings)
+        if run is None:
             return None
 
         runner.wake()
         run = await wait_for_run(database, run.id)
+        if run is None:
+            return None
         if run.status != "completed":
             return run.status
         processed = int((run.stats_json or {}).get("processed", 0) or 0)
@@ -135,6 +202,7 @@ async def run_library_once(
             apply_manager.start_apply(changeset.id, auto_ids)
             await wait_for_changeset(database, changeset.id)
         except AppError as exc:
+            await changeset_service.delete_changeset(database, changeset.id)
             logger.warning(
                 "auto apply skipped",
                 extra={

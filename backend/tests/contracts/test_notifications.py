@@ -80,3 +80,11 @@ def test_changeset_event_mapping() -> None:
     assert notification_service.changeset_event("failed") == "changeset.failed"
     assert notification_service.changeset_event("undone") == "changeset.undone"
     assert notification_service.changeset_event("applying") is None
+
+
+@respx.mock
+async def test_notify_swallows_timeouts(database: Database) -> None:
+    await seed_config(database)
+    respx.post(WEBHOOK).mock(side_effect=httpx.ConnectTimeout("timeout"))
+
+    await notification_service.notify(database, "run.failed", {"run_id": "run_1"})

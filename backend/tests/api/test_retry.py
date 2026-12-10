@@ -200,3 +200,105 @@ def test_retry_skips_disabled_failed_ops(
     )
 
     assert response.status_code == 409
+
+
+def test_retry_busy_library_leaves_changeset_retryable(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    changeset_id, op_ids = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        ops=[
+            {
+                "kind": "write_text",
+                "target_path": "/busy.nfo",
+                "payload": {"content": "<x />", "gate": "review", "enabled": True},
+            }
+        ],
+    )
+    _insert_run(settings.db_path, library["library_id"], status="running")
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+
+    assert response.status_code == 409
+    body = client.get(f"/api/changesets/{changeset_id}").json()
+    assert body["status"] == "failed"
+    assert next(op for op in body["operations"] if op["id"] == op_ids[0])["status"] == "failed"
+
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        connection.execute(
+            "UPDATE runs SET status='completed' WHERE library_id=? AND status='running'",
+            (library["library_id"],),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    retried = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+    assert retried.status_code == 202, retried.text
+    assert _wait(client, changeset_id, {"applied"})["status"] == "applied"
+
+
+def test_retry_partial_leaves_review_queue(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    changeset_id, op_ids = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        changeset_status="partially_applied",
+        ops=[
+            {
+                "kind": "write_text",
+                "target_path": "/retried.nfo",
+                "payload": {"content": "<x />", "gate": "auto", "enabled": True},
+            },
+            {
+                "kind": "write_text",
+                "target_path": "/review.nfo",
+                "payload": {"content": "<y />", "gate": "review", "enabled": True},
+                "status": "pending",
+            },
+        ],
+    )
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+
+    assert response.status_code == 202, response.text
+    final = _wait(client, changeset_id, {"partially_applied", "applied"})
+    assert final["status"] == "partially_applied"
+    assert next(op for op in final["operations"] if op["id"] == op_ids[0])["status"] == "applied"
+    assert next(op for op in final["operations"] if op["id"] == op_ids[1])["status"] == "pending"
+
+
+def test_retry_requires_csrf(client: TestClient, settings: Any, library: dict[str, str]) -> None:
+    changeset_id, _ = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        ops=[
+            {
+                "kind": "write_text",
+                "target_path": "/csrf.nfo",
+                "payload": {"content": "<x />", "enabled": True},
+            }
+        ],
+    )
+
+    response = client.post(f"/api/changesets/{changeset_id}/retry")
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "CSRF_INVALID"

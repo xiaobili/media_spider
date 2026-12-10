@@ -323,7 +323,6 @@ class Runner:
                 {
                     "status": run.status,
                     "stats": dict(run.stats_json or {}),
-                    "error": run.error,
                 },
             )
         if status is RunStatus.FAILED:
@@ -335,7 +334,6 @@ class Runner:
                     "run_id": run.id,
                     "status": run.status,
                     "stats": dict(run.stats_json or {}),
-                    "error": run.error,
                 },
             )
 
@@ -372,7 +370,6 @@ class Runner:
                         "run_id": run.id,
                         "status": run.status,
                         "stats": dict(run.stats_json or {}),
-                        "error": run.error,
                     },
                 )
         except Exception:

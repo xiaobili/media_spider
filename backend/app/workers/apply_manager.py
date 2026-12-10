@@ -1,6 +1,7 @@
 """Background application/undo tasks for change sets."""
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -41,11 +42,28 @@ class ApplyManager:
         self, action: str, changeset_id: str, op_ids: Sequence[str] | None
     ) -> None:
         existing = self._tasks.get(changeset_id)
-        if existing is not None and not existing.done():
-            return
-        task = asyncio.create_task(self._run(action, changeset_id, op_ids))
+        task = asyncio.create_task(
+            self._run_after(existing, action, changeset_id, op_ids)
+        )
         self._tasks[changeset_id] = task
-        task.add_done_callback(lambda _: self._tasks.pop(changeset_id, None))
+
+        def _cleanup(done: asyncio.Task[None]) -> None:
+            if self._tasks.get(changeset_id) is done:
+                self._tasks.pop(changeset_id, None)
+
+        task.add_done_callback(_cleanup)
+
+    async def _run_after(
+        self,
+        existing: asyncio.Task[None] | None,
+        action: str,
+        changeset_id: str,
+        op_ids: Sequence[str] | None,
+    ) -> None:
+        if existing is not None and not existing.done():
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await existing
+        await self._run(action, changeset_id, op_ids)
 
     async def _run(
         self, action: str, changeset_id: str, op_ids: Sequence[str] | None

@@ -100,3 +100,48 @@ async def test_sync_library_adds_and_removes_jobs(
     service.sync_library(library)
     assert service.scheduler.get_job(f"library:{library.id}") is None
     await service.stop()
+
+
+async def test_start_rebuilds_jobs_and_stop(database: Database, tmp_path: Path) -> None:
+    library = await seed_library(
+        database, {"enabled": True, "mode": "interval", "interval_minutes": 30}
+    )
+    service = SchedulerService(
+        database,
+        runner=FakeRunner(),
+        apply_manager=FakeApplyManager(),
+        settings=Settings(
+            data_dir=tmp_path / "data", secret_key="scheduler-secret", log_level="ERROR"
+        ),
+    )
+    await service.start()
+    try:
+        assert service.scheduler.running
+        assert service.scheduler.get_job(f"library:{library.id}") is not None
+    finally:
+        await service.stop()
+    assert not service.scheduler.running
+
+
+async def test_start_respects_disabled_setting(
+    database: Database, tmp_path: Path
+) -> None:
+    await seed_library(
+        database, {"enabled": True, "mode": "interval", "interval_minutes": 30}
+    )
+    service = SchedulerService(
+        database,
+        runner=FakeRunner(),
+        apply_manager=FakeApplyManager(),
+        settings=Settings(
+            data_dir=tmp_path / "data",
+            secret_key="scheduler-secret",
+            log_level="ERROR",
+            scheduler_enabled=False,
+        ),
+    )
+    await service.start()
+    try:
+        assert not service.scheduler.running
+    finally:
+        await service.stop()

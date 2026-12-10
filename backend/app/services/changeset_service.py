@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakKeyDictionary
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -74,10 +74,18 @@ def auto_operation_ids(operations: Sequence[ChangeOp]) -> list[str]:
     ]
 
 
-async def reset_failed_operations(
+async def delete_changeset(database: Any, changeset_id: str) -> None:
+    """Delete a changeset and its operations (automation rollback)."""
+    async with database.session_factory() as db:
+        await db.execute(delete(ChangeOp).where(ChangeOp.changeset_id == changeset_id))
+        await db.execute(delete(ChangeSet).where(ChangeSet.id == changeset_id))
+        await db.commit()
+
+
+async def retry_changeset(
     db: AsyncSession, *, changeset_id: str
-) -> list[str]:
-    """Reset enabled failed ops to pending for an explicit retry."""
+) -> tuple[ChangeSet, list[str]]:
+    """Reset enabled failed ops and claim the changeset atomically."""
     changeset = await get_changeset(db, changeset_id)
     if changeset.status not in (
         ChangeSetStatus.FAILED.value,
@@ -117,8 +125,10 @@ async def reset_failed_operations(
         items=int(stats.get("items", 0)),
         skipped_noop=int(stats.get("skipped_noop", 0)),
     )
+    await _ensure_library_free(db, changeset.library_id, changeset.id)
+    changeset.status = ChangeSetStatus.APPLYING.value
     await db.commit()
-    return op_ids
+    return changeset, op_ids
 
 
 _apply_locks: WeakKeyDictionary[

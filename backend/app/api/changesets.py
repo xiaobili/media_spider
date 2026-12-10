@@ -155,11 +155,8 @@ async def retry_changeset(
     context: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_db_session),
 ) -> ChangeSetAckDTO:
-    op_ids = await changeset_service.reset_failed_operations(
+    changeset, op_ids = await changeset_service.retry_changeset(
         db, changeset_id=changeset_id
-    )
-    changeset = await changeset_service.begin_apply(
-        db, changeset_id=changeset_id, op_ids=op_ids
     )
     manager = request.app.state.apply_manager
     if manager is None:

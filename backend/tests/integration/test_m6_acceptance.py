@@ -168,11 +168,11 @@ async def test_m6_new_file_is_automatically_organized_with_events(
             )
         )
     assert len(changesets) == 1
-    events = [
-        json.loads(call.request.content)["event"] for call in route.calls
-    ]
+    bodies = [json.loads(call.request.content) for call in route.calls]
+    events = [body["event"] for body in bodies]
     assert "run.completed" in events
     assert "changeset.applied" in events
+    assert all("error" not in body for body in bodies)
 
 
 async def test_m6_failed_run_and_changeset_can_be_retried(
@@ -218,11 +218,8 @@ async def test_m6_failed_run_and_changeset_can_be_retried(
         changeset_id = changeset.id
         op_id = op.id
 
-        op_ids = await changeset_service.reset_failed_operations(
+        _, op_ids = await changeset_service.retry_changeset(
             db, changeset_id=changeset_id
-        )
-        await changeset_service.begin_apply(
-            db, changeset_id=changeset_id, op_ids=op_ids
         )
     assert op_ids == [op_id]
 

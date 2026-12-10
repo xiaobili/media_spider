@@ -137,3 +137,43 @@ async def test_fail_with_pending_ops_marks_partially_applied(tmp_path) -> None:
         assert stored is not None and stored.status == "partially_applied"
     finally:
         await database.dispose()
+
+
+async def test_start_apply_waits_for_inflight_task(
+    tmp_path, monkeypatch
+) -> None:
+    import asyncio
+
+    from app.core.config import Settings
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'manager-start.db'}")
+    await database.create_all()
+    try:
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="s", log_level="ERROR"),
+        )
+        gate = asyncio.Event()
+        calls: list[tuple[str, str, list[str] | None]] = []
+
+        async def existing_job() -> None:
+            await gate.wait()
+
+        async def fake_run(action, changeset_id, op_ids) -> None:
+            calls.append((action, changeset_id, list(op_ids or [])))
+
+        existing = asyncio.create_task(existing_job())
+        manager._tasks["cs_1"] = existing
+        monkeypatch.setattr(manager, "_run", fake_run)
+
+        manager.start_apply("cs_1", ["op_1"])
+        await asyncio.sleep(0)
+        assert calls == []
+        gate.set()
+        await existing
+        await manager._tasks["cs_1"]
+        assert calls == [("apply", "cs_1", ["op_1"])]
+    finally:
+        await database.dispose()

@@ -1,5 +1,8 @@
 """Run creation, validation and cancellation."""
 
+import asyncio
+from weakref import WeakKeyDictionary
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +29,15 @@ TERMINAL_STATUSES = {
     RunStatus.CANCELLED.value,
     RunStatus.INTERRUPTED.value,
 }
+
+_create_locks: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Lock
+] = WeakKeyDictionary()
+
+
+def _create_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    return _create_locks.setdefault(loop, asyncio.Lock())
 
 
 def default_stats() -> dict[str, int]:
@@ -62,6 +74,25 @@ async def retry_run(
 
 
 async def create_run(
+    db: AsyncSession,
+    *,
+    library_id: str,
+    scan_mode: str = "incremental",
+    scope_item_id: str | None = None,
+    max_concurrent_runs: int = 1,
+) -> Run:
+    """Serialize active-run checks and insertion within this process."""
+    async with _create_lock():
+        return await _create_run(
+            db,
+            library_id=library_id,
+            scan_mode=scan_mode,
+            scope_item_id=scope_item_id,
+            max_concurrent_runs=max_concurrent_runs,
+        )
+
+
+async def _create_run(
     db: AsyncSession,
     *,
     library_id: str,

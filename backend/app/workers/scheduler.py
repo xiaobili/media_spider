@@ -5,6 +5,7 @@ database at startup and kept in sync by the library API. The job body delegates
 to ``automation_service.run_library_once`` so scheduling stays thin.
 """
 
+import asyncio
 import logging
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -75,6 +76,7 @@ class SchedulerService:
     async def stop(self) -> None:
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
+            await asyncio.sleep(0)
 
     def sync_library(self, library: Library) -> None:
         if not self.settings.scheduler_enabled:
