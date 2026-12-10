@@ -32,7 +32,7 @@ function goHome(): void {
 
 function addLibrary(): void {
   ui.closeMenus()
-  ui.pushToast('媒体库向导将在后续步骤接通', 'info')
+  ui.openLibraryWizard()
 }
 
 async function logout(): Promise<void> {

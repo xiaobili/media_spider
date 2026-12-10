@@ -10,6 +10,7 @@ import type {
   ItemSummaryDTO,
   LibraryDTO,
   PageOf,
+  SettingsDTO,
 } from './types'
 import type { LibraryFilters } from '@/lib/library'
 
@@ -24,6 +25,13 @@ export function useEndpointsQuery() {
   return useQuery({
     queryKey: queryKeys.endpoints,
     queryFn: () => apiRequest<PageOf<EndpointDTO>>('/api/endpoints'),
+  })
+}
+
+export function useSettingsQuery() {
+  return useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => apiRequest<SettingsDTO>('/api/settings'),
   })
 }
 

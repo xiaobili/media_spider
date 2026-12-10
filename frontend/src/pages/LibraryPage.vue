@@ -154,7 +154,7 @@ async function testLibrary(): Promise<void> {
 }
 
 function editLibrary(): void {
-  ui.pushToast('编辑媒体库向导将在后续步骤接通', 'info')
+  if (library.value) ui.openLibraryWizard(library.value)
 }
 
 function deleteLibrary(): void {

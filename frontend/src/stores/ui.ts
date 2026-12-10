@@ -1,6 +1,8 @@
 import { shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 
+import type { LibraryDTO } from '@/api/types'
+
 export type ToastTone = 'info' | 'success' | 'warning' | 'danger'
 
 export interface ToastMessage {
@@ -35,6 +37,8 @@ export const useUiStore = defineStore('ui', () => {
   const searchOpen = shallowRef(false)
   const menu = shallowRef<MenuKey | null>(null)
   const modal = shallowRef<ModalState | null>(null)
+  const libraryWizardOpen = shallowRef(false)
+  const editingLibrary = shallowRef<LibraryDTO | null>(null)
   let sequence = 0
 
   function dismissToast(id: number): void {
@@ -113,11 +117,24 @@ export const useUiStore = defineStore('ui', () => {
     modal.value = null
   }
 
+  function openLibraryWizard(library: LibraryDTO | null = null): void {
+    menu.value = null
+    editingLibrary.value = library
+    libraryWizardOpen.value = true
+  }
+
+  function closeLibraryWizard(): void {
+    libraryWizardOpen.value = false
+    editingLibrary.value = null
+  }
+
   return {
     toasts,
     searchOpen,
     menu,
     modal,
+    libraryWizardOpen,
+    editingLibrary,
     pushToast,
     dismissToast,
     openSearch,
@@ -129,5 +146,7 @@ export const useUiStore = defineStore('ui', () => {
     setProgress,
     confirmModal,
     closeModal,
+    openLibraryWizard,
+    closeLibraryWizard,
   }
 })
