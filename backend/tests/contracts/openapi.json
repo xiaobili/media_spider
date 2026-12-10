@@ -2432,6 +2432,65 @@
         "title": "NamingTemplateUpsertDTO",
         "type": "object"
       },
+      "NotificationSettingsDTO": {
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "webhook_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Url"
+          }
+        },
+        "required": [
+          "webhook_url",
+          "enabled",
+          "configured"
+        ],
+        "title": "NotificationSettingsDTO",
+        "type": "object"
+      },
+      "NotificationSettingsUpdateDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "webhook_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Url"
+          }
+        },
+        "title": "NotificationSettingsUpdateDTO",
+        "type": "object"
+      },
       "PageDTO_ChangeSetSummaryDTO_": {
         "properties": {
           "items": {
@@ -2988,6 +3047,16 @@
           },
           "general": {
             "$ref": "#/components/schemas/GeneralSettingsDTO"
+          },
+          "notifications": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NotificationSettingsDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "providers": {
             "items": {
@@ -5016,6 +5085,47 @@
           }
         },
         "summary": "Put Emby",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/notifications": {
+      "put": {
+        "operationId": "put_notifications_api_settings_notifications_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationSettingsUpdateDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationSettingsDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Notifications",
         "tags": [
           "settings"
         ]

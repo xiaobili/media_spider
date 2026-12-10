@@ -12,7 +12,7 @@ from app.core.config import Settings
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
 from app.db.session import Database
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
-from app.services import emby_service
+from app.services import emby_service, notification_service
 from app.services.backup_service import BackupStore
 from app.services.endpoint_service import build_adapter
 
@@ -81,6 +81,7 @@ class ApplyManager:
                 await close_adapter(adapter)
             if action == "apply":
                 await emby_service.refresh_after_apply(self.database, library.id)
+            await self._notify_terminal(changeset_id)
         except Exception as exc:
             logger.exception(
                 "changeset execution failed",
@@ -124,6 +125,30 @@ class ApplyManager:
             logger.exception(
                 "failed to persist execution failure",
                 extra={"event": "changeset.execution.fail", "changeset_id": changeset_id},
+            )
+        await self._notify_terminal(changeset_id)
+
+    async def _notify_terminal(self, changeset_id: str) -> None:
+        try:
+            async with self.database.session_factory() as db:
+                changeset = await db.get(ChangeSet, changeset_id)
+                if changeset is None:
+                    return
+                event = notification_service.changeset_event(changeset.status)
+                if event is None:
+                    return
+                payload = {
+                    "library_id": changeset.library_id,
+                    "changeset_id": changeset.id,
+                    "status": changeset.status,
+                    "stats": dict(changeset.stats_json or {}),
+                }
+            await notification_service.notify(self.database, event, payload)
+        except Exception:
+            logger.warning(
+                "changeset notification failed",
+                exc_info=True,
+                extra={"event": "notification.changeset", "changeset_id": changeset_id},
             )
 
     async def stop(self) -> None:

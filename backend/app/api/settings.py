@@ -25,6 +25,8 @@ from app.api.schemas import (
     MediaTypeLiteral,
     NamingTemplateDTO,
     NamingTemplateUpsertDTO,
+    NotificationSettingsDTO,
+    NotificationSettingsUpdateDTO,
     ProviderConfigDTO,
     ProviderNameLiteral,
     SettingsDTO,
@@ -33,7 +35,7 @@ from app.core.config import Settings
 from app.core.crypto import SecretCipher, mask_secret
 from app.db.models import NamingTemplate, ProviderConfig
 from app.domain.enums import MediaType, ProviderName
-from app.services import emby_service, naming_service
+from app.services import emby_service, naming_service, notification_service
 from app.services.naming_service import TemplateInput
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -105,6 +107,16 @@ def _emby_dto(config: emby_service.EmbyConfig, cipher: SecretCipher | None) -> E
     )
 
 
+def _notification_dto(
+    config: notification_service.NotificationConfig,
+) -> NotificationSettingsDTO:
+    return NotificationSettingsDTO(
+        webhook_url=config.webhook_url,
+        enabled=config.enabled,
+        configured=notification_service.configured(config),
+    )
+
+
 @router.get("", response_model=SettingsDTO)
 async def get_settings(
     request: Request,
@@ -129,6 +141,7 @@ async def get_settings(
         log_level = "info"
 
     emby_config = await emby_service.load_config(db)
+    notification_config = await notification_service.load_config(db)
 
     return SettingsDTO(
         general=GeneralSettingsDTO(
@@ -143,7 +156,24 @@ async def get_settings(
         providers=providers,
         templates=[_template_dto(row) for row in templates],
         emby=_emby_dto(emby_config, cipher),
+        notifications=_notification_dto(notification_config),
     )
+
+
+@router.put("/notifications", response_model=NotificationSettingsDTO)
+async def put_notifications(
+    payload: NotificationSettingsUpdateDTO,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> NotificationSettingsDTO:
+    config = await notification_service.load_config(db)
+    updates = payload.model_dump(exclude_unset=True)
+    if "webhook_url" in updates:
+        config.webhook_url = payload.webhook_url
+    if "enabled" in updates and payload.enabled is not None:
+        config.enabled = payload.enabled
+    await notification_service.save_config(db, config)
+    return _notification_dto(config)
 
 
 @router.put("/emby", response_model=EmbySettingsDTO)

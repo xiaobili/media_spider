@@ -16,6 +16,7 @@ from app.domain.enums import ItemKind, ItemStatus, RunStage, RunStatus
 from app.pipeline.scraper import ScrapeOutcome, Scraper
 from app.providers.base import ScrapeProvider
 from app.providers.registry import build_providers
+from app.services import notification_service
 from app.services.run_service import default_stats
 from app.services.scan_service import ScanService
 from app.workers.events import EventBus
@@ -206,6 +207,16 @@ class Runner:
                         run_id,
                         {"status": run.status, "stats": dict(stats), "error": None},
                     )
+                await notification_service.notify(
+                    self.database,
+                    "run.completed",
+                    {
+                        "library_id": run.library_id,
+                        "run_id": run.id,
+                        "status": run.status,
+                        "stats": dict(stats),
+                    },
+                )
         except Exception as exc:
             logger.exception("run failed", extra={"event": "run.failed", "run_id": run_id})
             await self._fail(run_id, exc)
@@ -315,6 +326,18 @@ class Runner:
                     "error": run.error,
                 },
             )
+        if status is RunStatus.FAILED:
+            await notification_service.notify(
+                self.database,
+                "run.failed",
+                {
+                    "library_id": run.library_id,
+                    "run_id": run.id,
+                    "status": run.status,
+                    "stats": dict(run.stats_json or {}),
+                    "error": run.error,
+                },
+            )
 
     async def _fail(self, run_id: str, exc: Exception) -> None:
         try:
@@ -341,5 +364,16 @@ class Runner:
                             "error": run.error,
                         },
                     )
+                await notification_service.notify(
+                    self.database,
+                    "run.failed",
+                    {
+                        "library_id": run.library_id,
+                        "run_id": run.id,
+                        "status": run.status,
+                        "stats": dict(run.stats_json or {}),
+                        "error": run.error,
+                    },
+                )
         except Exception:
             logger.exception("failed to mark run failed", extra={"event": "run.fail.persist"})

@@ -577,11 +577,35 @@ class EmbySettingsUpdateDTO(BaseModel):
         return value.rstrip("/")
 
 
+class NotificationSettingsDTO(BaseModel):
+    webhook_url: str | None
+    enabled: bool
+    configured: bool
+
+
+class NotificationSettingsUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    webhook_url: str | None = None
+    enabled: bool | None = None
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _validate_webhook_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip().rstrip("/")
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("webhook_url must start with http:// or https://")
+        return value
+
+
 class SettingsDTO(BaseModel):
     general: GeneralSettingsDTO
     providers: list[ProviderConfigDTO]
     templates: list[NamingTemplateDTO]
     emby: EmbySettingsDTO
+    notifications: NotificationSettingsDTO | None = None
 
 
 # ---------------------------------------------------------------------------
