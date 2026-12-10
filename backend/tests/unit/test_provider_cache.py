@@ -87,6 +87,17 @@ async def test_put_refreshes_existing_row(database: Database) -> None:
         assert await cache.get("tmdb", ProviderCacheKind.SEARCH_TV, {"q": 1}) == {"x": 2}
 
 
+async def test_force_refresh_bypasses_cached_entries(database: Database) -> None:
+    async with database.session_factory() as db:
+        cache = ProviderCache(db)
+        await cache.put("tmdb", ProviderCacheKind.SEARCH_TV, {"q": 1}, {"x": 1})
+        await db.commit()
+
+        forced = ProviderCache(db, force_refresh=True)
+        assert await forced.get("tmdb", ProviderCacheKind.SEARCH_TV, {"q": 1}) is None
+        assert await cache.get("tmdb", ProviderCacheKind.SEARCH_TV, {"q": 1}) == {"x": 1}
+
+
 async def test_invalidate(database: Database) -> None:
     async with database.session_factory() as db:
         cache = ProviderCache(db)

@@ -12,7 +12,7 @@ from app.core.crypto import SecretCipher
 from app.core.time import utc_now_iso
 from app.db.models import Endpoint, Library, MediaItem, Run, RunLog
 from app.db.session import Database
-from app.domain.enums import ItemKind, ItemStatus, RunStage, RunStatus
+from app.domain.enums import ItemKind, ItemStatus, RunKind, RunStage, RunStatus
 from app.pipeline.scraper import ScrapeOutcome, Scraper
 from app.providers.base import ScrapeProvider
 from app.providers.registry import build_providers
@@ -120,6 +120,12 @@ class Runner:
                     await self._finish(
                         db, run, RunStatus.FAILED, error="媒体库或端点不存在"
                     )
+                    return
+
+                if run.kind == RunKind.RESCRAPE.value:
+                    await self._log(db, run_id, "info", "重新刮削开始")
+                    await db.commit()
+                    await self._execute_rescrape(db, run, library)
                     return
 
                 await self._log(db, run_id, "info", "识别运行开始")
@@ -235,6 +241,79 @@ class Runner:
         elif outcome.status is ItemStatus.REJECTED:
             stats["rejected"] += 1
 
+    async def _execute_rescrape(
+        self, db: AsyncSession, run: Run, library: Library
+    ) -> None:
+        stats = default_stats()
+        targets = await self._scrape_targets(db, run, library)
+        stats["processed"] = 1 if targets else 0
+        run.stage = RunStage.SCRAPE.value
+        run.stats_json = dict(stats)
+        await db.commit()
+
+        providers = await self._build_providers(db, force_refresh=True)
+        try:
+            scraper = Scraper(db, providers)
+            for index, target in enumerate(targets, start=1):
+                reason = self._stop_reason(run.id)
+                if reason is not None:
+                    await self._finish(db, run, reason)
+                    return
+                outcome = await scraper.scrape_item(target, library)
+                self._count_outcome(stats, outcome)
+                run.stats_json = dict(stats)
+                if self.events is not None:
+                    self.events.publish_progress(
+                        run.id, "scrape", index, len(targets), dict(stats)
+                    )
+                await self._log(
+                    db,
+                    run.id,
+                    "info",
+                    f"重新刮削 {target.source_path}",
+                    {
+                        "status": outcome.status.value,
+                        "confidence": outcome.confidence,
+                        "provider": outcome.provider,
+                        "message": outcome.message,
+                    },
+                )
+                await db.commit()
+        finally:
+            await self._close_providers(providers)
+
+        run.stage = RunStage.DONE.value
+        run.status = RunStatus.COMPLETED.value
+        run.finished_at = utc_now_iso()
+        run.error = None
+        await self._log(
+            db,
+            run.id,
+            "info",
+            "重新刮削完成",
+            {
+                "matched": stats["matched"],
+                "needs_review": stats["needs_review"],
+                "rejected": stats["rejected"],
+            },
+        )
+        await db.commit()
+        if self.events is not None:
+            self.events.publish_done(
+                run.id,
+                {"status": run.status, "stats": dict(stats), "error": None},
+            )
+        await notification_service.notify(
+            self.database,
+            "run.completed",
+            {
+                "library_id": run.library_id,
+                "run_id": run.id,
+                "status": run.status,
+                "stats": dict(stats),
+            },
+        )
+
     async def _scrape_targets(
         self, db: AsyncSession, run: Run, library: Library
     ) -> list[MediaItem]:
@@ -263,13 +342,17 @@ class Runner:
             )
         )
 
-    async def _build_providers(self, db: AsyncSession) -> Mapping[str, ScrapeProvider]:
+    async def _build_providers(
+        self, db: AsyncSession, *, force_refresh: bool = False
+    ) -> Mapping[str, ScrapeProvider]:
         if self.provider_factory is not None:
             return await self.provider_factory(db)
         if not self.secret:
             return {}
         try:
-            return await build_providers(db, SecretCipher(self.secret))
+            return await build_providers(
+                db, SecretCipher(self.secret), force_refresh=force_refresh
+            )
         except Exception:
             logger.exception("failed to build providers", extra={"event": "provider.build"})
             return {}

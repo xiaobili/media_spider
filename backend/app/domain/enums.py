@@ -31,6 +31,7 @@ class ItemStatus(StrEnum):
 
 class RunKind(StrEnum):
     IDENTIFY = "identify"
+    RESCRAPE = "rescrape"
 
 
 class ScanMode(StrEnum):

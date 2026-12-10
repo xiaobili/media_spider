@@ -29,14 +29,18 @@ class ProviderCache:
         *,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
         now: Callable[[], datetime] | None = None,
+        force_refresh: bool = False,
     ) -> None:
         self.db = db
         self.ttl_seconds = ttl_seconds
         self._now = now or utc_now
+        self.force_refresh = force_refresh
 
     async def get(
         self, provider: str, cache_kind: ProviderCacheKind, query: Any
     ) -> Any | None:
+        if self.force_refresh:
+            return None
         digest = query_hash(query)
         row = await self.db.scalar(
             select(ProviderCacheRow).where(

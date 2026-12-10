@@ -61,6 +61,7 @@ def run_to_dto(run: Run) -> RunDTO:
 def run_accepted(run: Run) -> RunAcceptedDTO:
     return RunAcceptedDTO(
         id=run.id,
+        kind=cast(RunKindLiteral, run.kind),
         status=cast(RunStatusLiteral, run.status),
         scan_mode=cast(ScanModeLiteral, run.scan_mode),
         scope_item_id=run.scope_item_id,

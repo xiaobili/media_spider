@@ -337,7 +337,7 @@ RunStatusLiteral = Literal[
     "queued", "running", "completed", "failed", "cancelled", "interrupted"
 ]
 RunStageLiteral = Literal["scan", "parse", "scrape", "done"]
-RunKindLiteral = Literal["identify"]
+RunKindLiteral = Literal["identify", "rescrape"]
 
 
 class RunStatsDTO(BaseModel):
@@ -369,6 +369,7 @@ class RunDTO(BaseModel):
 
 class RunAcceptedDTO(BaseModel):
     id: str
+    kind: RunKindLiteral
     status: RunStatusLiteral
     scan_mode: ScanModeLiteral
     scope_item_id: str | None

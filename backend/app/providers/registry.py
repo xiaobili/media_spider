@@ -15,13 +15,16 @@ from app.providers.tmdb import TMDBProvider
 
 
 async def build_providers(
-    db: AsyncSession, cipher: SecretCipher
+    db: AsyncSession,
+    cipher: SecretCipher,
+    *,
+    force_refresh: bool = False,
 ) -> dict[str, ScrapeProvider]:
     providers: dict[str, ScrapeProvider] = {}
     rows = (
         await db.scalars(select(ProviderConfig).where(ProviderConfig.enabled.is_(True)))
     ).all()
-    cache = ProviderCache(db)
+    cache = ProviderCache(db, force_refresh=force_refresh)
 
     for row in rows:
         credentials: dict[str, str] = {}

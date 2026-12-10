@@ -34,7 +34,7 @@ from app.core.crypto import SecretCipher
 from app.core.errors import AppError, ErrorCode, NotFoundError, ValidationError
 from app.core.paths import join_logical_path
 from app.db.models import Candidate, Library, MediaFile, MediaItem
-from app.domain.enums import ItemKind
+from app.domain.enums import ItemKind, RunKind
 from app.pipeline.scraper import Scraper
 from app.providers.registry import build_providers, close_providers
 from app.services import item_service, run_service
@@ -358,6 +358,31 @@ async def restore_item(
     item = await item_service.restore_item(db, item_id)
     library = await _get_library(db, item.library_id)
     return await _detail(db, item, library)
+
+
+@router.post("/{item_id}/rescrape", response_model=RunAcceptedDTO, status_code=202)
+async def rescrape_item(
+    item_id: str,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_db_session),
+) -> RunAcceptedDTO:
+    item = await _get_item(db, item_id)
+    top = await item_service.top_item(db, item)
+    if top.kind not in (ItemKind.MOVIE.value, ItemKind.TV.value):
+        raise ValidationError("重新刮削只支持 movie / tv")
+    run = await run_service.create_run(
+        db,
+        library_id=top.library_id,
+        scope_item_id=top.id,
+        kind=RunKind.RESCRAPE.value,
+        max_concurrent_runs=settings.max_concurrent_runs,
+    )
+    runner = request.app.state.runner
+    if runner is not None:
+        runner.wake()
+    return run_accepted(run)
 
 
 @router.post("/{item_id}/scan", response_model=RunAcceptedDTO, status_code=202)

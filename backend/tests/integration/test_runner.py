@@ -9,7 +9,7 @@ from app.db.models import Endpoint, Library, MediaItem, Run, RunLog
 from app.db.session import Database
 from app.domain.enums import MediaType
 from app.providers.base import CandidateData, EpisodeMeta, Metadata, ScrapeQuery, SeasonMetadata
-from app.services.run_service import cancel_run, create_run, recover_interrupted_runs
+from app.services.run_service import cancel_run, create_run, recover_interrupted_runs, retry_run
 from app.services.scan_service import ScanStats
 from app.workers.runner import Runner
 from sqlalchemy import select
@@ -148,6 +148,97 @@ async def test_runner_completes_scan_and_scrape(database: Database, tmp_path: Pa
 
 async def _providers(values: dict[str, Any]) -> dict[str, Any]:
     return values
+
+
+async def test_rescrape_skips_scan_and_scrapes_scope_once(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    _, library_id = await seed_library(database, media)
+    async with database.session_factory() as db:
+        item = MediaItem(
+            library_id=library_id,
+            kind="tv",
+            source_path="/Show",
+            parsed_title="Show",
+            year=2023,
+            status="matched",
+        )
+        db.add(item)
+        await db.commit()
+        item_id = item.id
+        run = await create_run(
+            db,
+            library_id=library_id,
+            scope_item_id=item_id,
+            kind="rescrape",
+        )
+        run_id = run.id
+
+    calls = {"scan": 0}
+
+    class FailScan:
+        def __init__(self, _db: Any) -> None:
+            pass
+
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            calls["scan"] += 1
+            raise AssertionError("scan must not run for rescrape")
+
+    import app.workers.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "ScanService", FailScan)
+    provider = FakeProvider(title="Show", year=2023)
+    runner = Runner(
+        database,
+        secret="test",
+        provider_factory=lambda _db: _providers({"tmdb": provider}),
+        poll_interval=0.05,
+    )
+    runner.start()
+    try:
+        runner.wake()
+        completed = await wait_for_run(database, run_id, {"completed", "failed"})
+    finally:
+        await runner.stop()
+
+    assert completed.status == "completed"
+    assert calls["scan"] == 0
+    assert completed.stats_json["scanned"] == 0
+    assert completed.stats_json["processed"] == 1
+    assert completed.stats_json["matched"] == 1
+    assert len(provider.searches) == 1
+
+
+async def test_retry_preserves_rescrape_kind(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    _, library_id = await seed_library(database, media)
+    async with database.session_factory() as db:
+        item = MediaItem(
+            library_id=library_id,
+            kind="tv",
+            source_path="/Show",
+            parsed_title="Show",
+            status="matched",
+        )
+        db.add(item)
+        await db.flush()
+        run = await create_run(
+            db,
+            library_id=library_id,
+            scope_item_id=item.id,
+            kind="rescrape",
+        )
+        run.status = "failed"
+        await db.commit()
+        retried = await retry_run(db, run_id=run.id)
+
+    assert retried.kind == "rescrape"
+    assert retried.scope_item_id == item.id
 
 
 async def test_runner_without_providers_marks_needs_review(

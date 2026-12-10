@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError, ErrorCode, NotFoundError, ValidationError
 from app.core.time import utc_now_iso
 from app.db.models import ChangeSet, Library, MediaItem, Run
-from app.domain.enums import ItemKind, RunStatus
+from app.domain.enums import ItemKind, RunKind, RunStatus
 
 RUN_STATS_DEFAULTS: dict[str, int] = {
     "scanned": 0,
@@ -69,6 +69,7 @@ async def retry_run(
         library_id=run.library_id,
         scan_mode=run.scan_mode,
         scope_item_id=run.scope_item_id,
+        kind=run.kind,
         max_concurrent_runs=max_concurrent_runs,
     )
 
@@ -79,6 +80,7 @@ async def create_run(
     library_id: str,
     scan_mode: str = "incremental",
     scope_item_id: str | None = None,
+    kind: str = RunKind.IDENTIFY.value,
     max_concurrent_runs: int = 1,
 ) -> Run:
     """Serialize active-run checks and insertion within this process."""
@@ -88,6 +90,7 @@ async def create_run(
             library_id=library_id,
             scan_mode=scan_mode,
             scope_item_id=scope_item_id,
+            kind=kind,
             max_concurrent_runs=max_concurrent_runs,
         )
 
@@ -98,6 +101,7 @@ async def _create_run(
     library_id: str,
     scan_mode: str = "incremental",
     scope_item_id: str | None = None,
+    kind: str = RunKind.IDENTIFY.value,
     max_concurrent_runs: int = 1,
 ) -> Run:
     library = await db.get(Library, library_id)
@@ -143,6 +147,7 @@ async def _create_run(
 
     run = Run(
         library_id=library_id,
+        kind=kind,
         scan_mode=scan_mode,
         scope_item_id=scope_item_id,
         status=RunStatus.QUEUED.value,

@@ -123,3 +123,47 @@ def test_ignore_requires_csrf(
 
     assert response.status_code == 403
     assert response.json()["code"] == "CSRF_INVALID"
+
+
+def test_rescrape_episode_creates_scoped_rescrape_run(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="剧集",
+        status="matched",
+    )
+    episode = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/Season 01/e01.mkv",
+        parent_id=show,
+        season=1,
+        episode=1,
+        status="matched",
+    )
+
+    response = client.post(
+        f"/api/items/{episode}/rescrape", headers=auth_headers
+    )
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["kind"] == "rescrape"
+    assert body["scope_item_id"] == show
+
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        row = connection.execute(
+            "SELECT kind, scope_item_id FROM runs WHERE id = ?", (body["id"],)
+        ).fetchone()
+    finally:
+        connection.close()
+    assert row == ("rescrape", show)
