@@ -213,7 +213,8 @@ async def update_library(
         raise ValidationError("auto_threshold 必须 >= review_threshold")
 
     await db.commit()
-    _sync_scheduler(request, library)
+    if {"schedule", "enabled"} & fields:
+        _sync_scheduler(request, library)
     stats = await library_service.library_stats(db, library.id)
     return library_to_dto(library, stats)
 

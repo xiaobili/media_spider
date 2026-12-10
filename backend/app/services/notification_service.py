@@ -71,7 +71,12 @@ async def notify(database: Database, event: str, payload: dict[str, Any]) -> Non
         body = {**payload, "event": event, "occurred_at": utc_now_iso()}
         async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
             response = await client.post(config.webhook_url, json=body)
-            response.raise_for_status()
+            if not 200 <= response.status_code < 300:
+                raise httpx.HTTPStatusError(
+                    f"webhook returned HTTP {response.status_code}",
+                    request=response.request,
+                    response=response,
+                )
     except Exception:
         logger.warning(
             "webhook notification failed",

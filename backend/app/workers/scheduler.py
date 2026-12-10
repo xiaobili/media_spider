@@ -60,6 +60,7 @@ class SchedulerService:
         self.apply_manager = apply_manager
         self.settings = settings
         self.scheduler = AsyncIOScheduler(timezone=ZoneInfo(settings.tz))
+        self._job_tasks: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         if not self.settings.scheduler_enabled:
@@ -74,6 +75,12 @@ class SchedulerService:
             self.sync_library(library)
 
     async def stop(self) -> None:
+        tasks = [task for task in self._job_tasks if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._job_tasks.clear()
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
             await asyncio.sleep(0)
@@ -83,7 +90,20 @@ class SchedulerService:
             return
         job_id = f"{JOB_PREFIX}{library.id}"
         trigger = build_trigger(library.schedule_json or {}, self.settings.tz)
-        if trigger is None or not library.enabled:
+        if trigger is None:
+            if isinstance(library.schedule_json, dict) and library.schedule_json.get(
+                "enabled"
+            ):
+                logger.warning(
+                    "invalid library schedule; job skipped",
+                    extra={
+                        "event": "scheduler.trigger.invalid",
+                        "library_id": library.id,
+                    },
+                )
+            self._remove(job_id)
+            return
+        if not library.enabled:
             self._remove(job_id)
             return
         self.scheduler.add_job(
@@ -105,6 +125,9 @@ class SchedulerService:
             self.scheduler.remove_job(job_id)
 
     async def _run_job(self, library_id: str) -> None:
+        task = asyncio.current_task()
+        if task is not None:
+            self._job_tasks.add(task)
         try:
             await automation_service.run_library_once(
                 self.database,
@@ -118,3 +141,6 @@ class SchedulerService:
                 "scheduled library job failed",
                 extra={"event": "scheduler.job.failed", "library_id": library_id},
             )
+        finally:
+            if task is not None:
+                self._job_tasks.discard(task)

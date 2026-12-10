@@ -118,6 +118,8 @@ async def retry_changeset(
         )
 
     changeset.status = ChangeSetStatus.PLANNED.value
+    changeset.applied_at = None
+    changeset.undone_at = None
     operations = await get_operations(db, changeset_id)
     stats = changeset.stats_json or {}
     changeset.stats_json = _stats(

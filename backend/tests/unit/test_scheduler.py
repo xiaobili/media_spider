@@ -145,3 +145,44 @@ async def test_start_respects_disabled_setting(
         assert not service.scheduler.running
     finally:
         await service.stop()
+
+
+async def test_sync_library_warns_on_invalid_schedule(
+    database: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    library = await seed_library(
+        database, {"enabled": True, "mode": "cron", "cron": "bad"}
+    )
+    service = SchedulerService(
+        database,
+        runner=FakeRunner(),
+        apply_manager=FakeApplyManager(),
+        settings=Settings(
+            data_dir=tmp_path / "data", secret_key="scheduler-secret", log_level="ERROR"
+        ),
+    )
+
+    with caplog.at_level("WARNING", logger="app.workers.scheduler"):
+        service.sync_library(library)
+
+    assert any("invalid" in record.message.lower() for record in caplog.records)
+    await service.stop()
+
+
+async def test_stop_cancels_tracked_jobs(database: Database, tmp_path: Path) -> None:
+    import asyncio
+
+    service = SchedulerService(
+        database,
+        runner=FakeRunner(),
+        apply_manager=FakeApplyManager(),
+        settings=Settings(
+            data_dir=tmp_path / "data", secret_key="scheduler-secret", log_level="ERROR"
+        ),
+    )
+    task = asyncio.create_task(asyncio.sleep(10))
+    service._job_tasks.add(task)
+
+    await service.stop()
+
+    assert task.cancelled()

@@ -451,6 +451,11 @@ class ChangesetExecutor:
                 changeset.status = "undone"
             else:
                 changeset.status = "partially_applied"
+            stats = dict(changeset.stats_json or {})
+            stats["selected"] = sum(
+                1 for op in operations if op.status == OpStatus.PENDING.value
+            )
+            changeset.stats_json = stats
             changeset.undone_at = utc_now_iso()
             await db.commit()
 
@@ -778,6 +783,11 @@ class ChangesetExecutor:
                 changeset.status = "partially_applied"
             else:
                 changeset.status = "applied"
+            stats = dict(changeset.stats_json or {})
+            stats["selected"] = sum(
+                1 for op in operations if op.status == OpStatus.PENDING.value
+            )
+            changeset.stats_json = stats
             changeset.applied_at = utc_now_iso()
             await db.commit()
 

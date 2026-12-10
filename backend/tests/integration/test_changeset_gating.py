@@ -347,3 +347,49 @@ async def test_concurrent_begin_apply_claims_one_library(
     errors = [result for result in results if isinstance(result, AppError)]
     assert len(errors) == 1
     assert errors[0].code is ErrorCode.LIBRARY_BUSY
+
+
+async def test_retry_clears_terminal_timestamp(
+    database: Database, tmp_path: Path
+) -> None:
+    from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
+
+    async with database.session_factory() as db:
+        endpoint = Endpoint(
+            name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+        )
+        db.add(endpoint)
+        await db.flush()
+        library = Library(
+            name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+        )
+        db.add(library)
+        await db.flush()
+        changeset = ChangeSet(
+            library_id=library.id,
+            status="failed",
+            policy="review_all",
+            stats_json={},
+            applied_at="2026-01-01T00:00:00.000Z",
+        )
+        db.add(changeset)
+        await db.flush()
+        db.add(
+            ChangeOp(
+                changeset_id=changeset.id,
+                kind="write_text",
+                target_path="/retry.nfo",
+                payload_json={"content": "<x />", "gate": "review", "enabled": True},
+                status="failed",
+                error="boom",
+            )
+        )
+        await db.commit()
+
+        retried, op_ids = await changeset_service.retry_changeset(
+            db, changeset_id=changeset.id
+        )
+
+    assert op_ids
+    assert retried.status == "applying"
+    assert retried.applied_at is None

@@ -374,6 +374,7 @@ async def _plan_command(
                     if current is None or current.status != "applying":
                         break
                     await asyncio.sleep(0.05)
+                await manager.wait_for_idle()
                 auto_apply = "started"
 
         async with database.session_factory() as db:
@@ -463,6 +464,7 @@ async def _execute_changeset(
             if changeset.status not in {"applying", "undoing"}:
                 break
             await asyncio.sleep(0.05)
+        await manager.wait_for_idle()
         async with database.session_factory() as db:
             operations = await changeset_service.get_operations(db, changeset_id)
         return {

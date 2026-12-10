@@ -108,3 +108,57 @@ def test_library_schedule_defaults_off(
         "interval_minutes": 60,
         "cron": None,
     }
+
+
+class RecordingScheduler:
+    def __init__(self) -> None:
+        self.synced: list[str] = []
+        self.removed: list[str] = []
+
+    def sync_library(self, library) -> None:
+        self.synced.append(library.id)
+
+    def remove_library(self, library_id: str) -> None:
+        self.removed.append(library_id)
+
+
+def test_unrelated_patch_does_not_resync_scheduler(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    media_root: Path,
+    app,
+    monkeypatch,
+) -> None:
+    fake = RecordingScheduler()
+    monkeypatch.setattr(app.state, "scheduler", fake)
+    endpoint_id = _endpoint(client, auth_headers, media_root)
+    created = client.post(
+        "/api/libraries",
+        json={
+            "name": "Movies",
+            "endpoint_id": endpoint_id,
+            "root_path": "/Movies",
+            "media_type": "movie",
+            "schedule": {"enabled": True, "interval_minutes": 30},
+        },
+        headers=auth_headers,
+    )
+    assert created.status_code == 201, created.text
+    library_id = created.json()["id"]
+    fake.synced.clear()
+
+    renamed = client.patch(
+        f"/api/libraries/{library_id}",
+        json={"name": "Renamed"},
+        headers=auth_headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert fake.synced == []
+
+    rescheduled = client.patch(
+        f"/api/libraries/{library_id}",
+        json={"schedule": {"enabled": True, "interval_minutes": 45}},
+        headers=auth_headers,
+    )
+    assert rescheduled.status_code == 200, rescheduled.text
+    assert fake.synced == [library_id]

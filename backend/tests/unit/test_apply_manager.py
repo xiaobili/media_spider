@@ -177,3 +177,73 @@ async def test_start_apply_waits_for_inflight_task(
         assert calls == [("apply", "cs_1", ["op_1"])]
     finally:
         await database.dispose()
+
+
+async def test_wait_for_idle_awaits_tasks(tmp_path) -> None:
+    import asyncio
+
+    from app.core.config import Settings
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'manager-idle.db'}")
+    await database.create_all()
+    try:
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="s", log_level="ERROR"),
+        )
+
+        async def work() -> None:
+            await asyncio.sleep(0.05)
+
+        task = asyncio.create_task(work())
+        manager._tasks["cs_1"] = task
+        await manager.wait_for_idle(max_wait_seconds=1.0)
+        assert task.done()
+    finally:
+        await database.dispose()
+
+
+async def test_fail_on_terminal_changeset_does_not_notify(tmp_path, monkeypatch) -> None:
+    from app.core.config import Settings
+    from app.db.models import ChangeSet, Endpoint, Library
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'manager-notify.db'}")
+    await database.create_all()
+    try:
+        async with database.session_factory() as db:
+            endpoint = Endpoint(
+                name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+            )
+            db.add(endpoint)
+            await db.flush()
+            library = Library(
+                name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+            )
+            db.add(library)
+            await db.flush()
+            changeset = ChangeSet(
+                library_id=library.id, status="applied", policy="auto", stats_json={}
+            )
+            db.add(changeset)
+            await db.commit()
+            changeset_id = changeset.id
+
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="s", log_level="ERROR"),
+        )
+        notified: list[str] = []
+
+        async def fake_notify(identifier: str) -> None:
+            notified.append(identifier)
+
+        monkeypatch.setattr(manager, "_notify_terminal", fake_notify)
+        await manager._fail(changeset_id, RuntimeError("late"))
+
+        assert notified == []
+    finally:
+        await database.dispose()

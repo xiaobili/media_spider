@@ -108,6 +108,7 @@ class ApplyManager:
             await self._fail(changeset_id, exc)
 
     async def _fail(self, changeset_id: str, exc: Exception) -> None:
+        transitioned = False
         try:
             async with self.database.session_factory() as db:
                 changeset = await db.get(ChangeSet, changeset_id)
@@ -139,12 +140,20 @@ class ApplyManager:
                     payload.pop("action", None)
                     operation.payload_json = payload
                 await db.commit()
+                transitioned = True
         except Exception:
             logger.exception(
                 "failed to persist execution failure",
                 extra={"event": "changeset.execution.fail", "changeset_id": changeset_id},
             )
-        await self._notify_terminal(changeset_id)
+        if transitioned:
+            await self._notify_terminal(changeset_id)
+
+    async def wait_for_idle(self, max_wait_seconds: float = 10.0) -> None:
+        """Wait for in-flight apply/undo tasks (including terminal notifications)."""
+        tasks = [task for task in self._tasks.values() if not task.done()]
+        if tasks:
+            await asyncio.wait(tasks, timeout=max_wait_seconds)
 
     async def _notify_terminal(self, changeset_id: str) -> None:
         try:

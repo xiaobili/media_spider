@@ -88,3 +88,16 @@ async def test_notify_swallows_timeouts(database: Database) -> None:
     respx.post(WEBHOOK).mock(side_effect=httpx.ConnectTimeout("timeout"))
 
     await notification_service.notify(database, "run.failed", {"run_id": "run_1"})
+
+
+@respx.mock
+async def test_notify_treats_redirect_as_failure(
+    database: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    await seed_config(database)
+    respx.post(WEBHOOK).mock(return_value=httpx.Response(302))
+
+    with caplog.at_level("WARNING", logger="app.services.notification_service"):
+        await notification_service.notify(database, "run.completed", {"run_id": "run_1"})
+
+    assert any("webhook" in record.message.lower() for record in caplog.records)
