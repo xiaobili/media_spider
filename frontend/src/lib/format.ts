@@ -24,6 +24,7 @@ export const STATUS_META: Record<string, StatusMeta> = {
   failed: { label: '失败', tone: 'red' },
   missing: { label: '源缺失', tone: 'brown' },
   pending: { label: '待应用', tone: 'blue' },
+  applying: { label: '应用中', tone: 'blue' },
   running: { label: '执行中', tone: 'blue' },
   skipped: { label: '已跳过', tone: 'neutral' },
   undoing: { label: '撤销中', tone: 'blue' },
