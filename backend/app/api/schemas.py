@@ -510,6 +510,12 @@ class ItemMatchDTO(BaseModel):
     provider_id: str = Field(min_length=1)
 
 
+class ItemRenameDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_path: str = Field(min_length=1)
+
+
 # ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------

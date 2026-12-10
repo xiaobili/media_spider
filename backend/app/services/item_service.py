@@ -1,12 +1,19 @@
-"""Item-level convenience actions: subtree traversal, ignore/restore, apply/undo."""
+"""Item-level convenience actions: subtree traversal, ignore/restore, apply/undo, rename."""
 
 from collections.abc import Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import AppError, ErrorCode, NotFoundError
-from app.db.models import ChangeOp, ChangeSet, MediaItem
+from app.adapters.base import close_adapter
+from app.core.errors import AppError, ErrorCode, NotFoundError, ValidationError
+from app.core.paths import (
+    InvalidPathError,
+    ensure_path_within_root,
+    normalize_logical_path,
+    path_inside,
+)
+from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.domain.enums import (
     ChangeSetStatus,
     ItemKind,
@@ -14,6 +21,8 @@ from app.domain.enums import (
     OpKind,
     OpStatus,
 )
+from app.pipeline.planner import OperationDraft, Planner
+from app.services.endpoint_service import build_adapter
 
 
 async def collect_subtree(db: AsyncSession, item_id: str) -> list[MediaItem]:
@@ -196,3 +205,161 @@ async def undo_item(
         raise AppError(code=ErrorCode.NO_CHANGES, message="该条目没有可撤销操作")
     changeset, operations = selected
     return changeset, [operation.id for operation in operations]
+
+
+def _relative_target(library: Library, target_path: str) -> str:
+    try:
+        normalized = normalize_logical_path(target_path)
+        ensure_path_within_root(normalized, library.root_path)
+    except InvalidPathError as exc:
+        raise ValidationError(str(exc)) from exc
+    relative = path_inside(normalized, library.root_path)
+    if not relative:
+        raise AppError(code=ErrorCode.CONFLICT, message="目标路径不能是媒体库根目录")
+    return "/" + relative
+
+
+def _ensure_extension(target: str, source: str) -> str:
+    target_name = target.rpartition("/")[2]
+    if "." in target_name:
+        return target
+    source_name = source.rpartition("/")[2]
+    if "." not in source_name:
+        return target
+    return f"{target}.{source_name.rpartition('.')[2]}"
+
+
+def _context(endpoint: Endpoint, library: Library) -> dict[str, str]:
+    return {"endpoint_id": endpoint.id, "root_path": library.root_path}
+
+
+async def rename_item(
+    db: AsyncSession, item_id: str, target_path: str
+) -> tuple[ChangeSet, list[str]]:
+    item = await db.get(MediaItem, item_id)
+    if item is None:
+        raise NotFoundError("条目不存在")
+    if item.kind not in (ItemKind.MOVIE.value, ItemKind.EPISODE.value):
+        raise AppError(
+            code=ErrorCode.CONFLICT, message="只能直接重命名电影或单集视频"
+        )
+    library = await db.get(Library, item.library_id)
+    if library is None:
+        raise NotFoundError("媒体库不存在")
+    endpoint = await db.get(Endpoint, library.endpoint_id)
+    if endpoint is None:
+        raise NotFoundError("端点不存在")
+    videos = list(
+        await db.scalars(
+            select(MediaFile).where(
+                MediaFile.item_id == item.id,
+                MediaFile.role == "video",
+            )
+        )
+    )
+    if len(videos) != 1:
+        raise AppError(
+            code=ErrorCode.CONFLICT,
+            message="重命名需要恰好一个视频文件，多版本请使用变更单",
+        )
+    video = videos[0]
+    target = _ensure_extension(_relative_target(library, target_path), video.path)
+    if target == video.path:
+        raise AppError(code=ErrorCode.NO_CHANGES, message="目标路径与当前路径相同")
+
+    source_parent = _target_parent(video.path) or "/"
+    target_parent = _target_parent(target) or "/"
+    context = _context(endpoint, library)
+    drafts: list[OperationDraft] = []
+    if target_parent != source_parent:
+        drafts.append(
+            OperationDraft(
+                kind=OpKind.MKDIR.value,
+                item_id=item.id,
+                role=None,
+                source_path=None,
+                target_path=target_parent,
+                payload={"target": context, "reason": "创建重命名目标目录"},
+                confidence=None,
+                reason="创建重命名目标目录",
+            )
+        )
+    drafts.append(
+        OperationDraft(
+            kind=(
+                OpKind.RENAME.value
+                if target_parent == source_parent
+                else OpKind.MOVE.value
+            ),
+            item_id=item.id,
+            role="video",
+            source_path=video.path,
+            target_path=target,
+            payload={
+                "source": context,
+                "target": context,
+                "backup": "if_exists",
+                "reason": "手动重命名",
+                "source_file_id": video.id,
+                "source_size": video.size,
+                "source_mtime_ms": video.mtime_ms,
+                "item_status": item.status,
+                "gate": "auto",
+            },
+            confidence=100,
+            reason="手动重命名",
+        )
+    )
+
+    adapter = build_adapter(endpoint)
+    try:
+        planner = Planner(db, library, endpoint, adapter, "")
+        checked = await planner.preflight(drafts)
+    finally:
+        await close_adapter(adapter)
+
+    video_op = checked[-1]
+    if video_op.status == OpStatus.FAILED.value:
+        raise ValidationError(video_op.error or "重命名预检失败")
+    if video_op.status == OpStatus.SKIPPED.value:
+        raise AppError(code=ErrorCode.NO_CHANGES, message="目标路径与当前路径相同")
+    pending = [op for op in checked if op.status == OpStatus.PENDING.value]
+    if not pending:
+        raise AppError(code=ErrorCode.NO_CHANGES, message="没有需要执行的变更")
+
+    changeset = ChangeSet(
+        library_id=library.id,
+        status=ChangeSetStatus.PLANNED.value,
+        policy="review_all",
+        stats_json={
+            "selected": 1,
+            "items": 1,
+            "ops": len(pending),
+            "skipped_noop": 0,
+            "auto": 0,
+            "review": len(pending),
+        },
+    )
+    db.add(changeset)
+    await db.flush()
+    created: list[ChangeOp] = []
+    for operation in pending:
+        payload = dict(operation.payload)
+        payload["reason"] = operation.reason
+        payload.setdefault("enabled", True)
+        row = ChangeOp(
+            changeset_id=changeset.id,
+            item_id=operation.item_id,
+            kind=operation.kind,
+            role=operation.role,
+            source_path=operation.source_path,
+            target_path=operation.target_path,
+            payload_json=payload,
+            confidence=operation.confidence,
+            status=operation.status,
+            error=operation.error,
+        )
+        db.add(row)
+        created.append(row)
+    await db.commit()
+    return changeset, [row.id for row in created]

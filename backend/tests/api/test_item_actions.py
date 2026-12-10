@@ -250,3 +250,105 @@ def test_apply_item_without_operations_returns_409(
 
     assert response.status_code == 409
     assert response.json()["code"] == "NO_CHANGES"
+
+
+def test_rename_episode_moves_video_and_records_changeset(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+    media_root: Any,
+) -> None:
+    import os
+
+    source = media_root / "TV" / "Show" / "Season 01" / "e01.mkv"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"video")
+    os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="剧集",
+        status="applied",
+    )
+    episode = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/Season 01/e01.mkv",
+        parent_id=show,
+        season=1,
+        episode=1,
+        status="applied",
+    )
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        connection.execute(
+            "INSERT INTO media_files (id, item_id, path, role, size, mtime_ms, hash, "
+            "last_seen_at, missing_since, created_at, updated_at) VALUES "
+            "('file_test', ?, '/Show/Season 01/e01.mkv', 'video', 5, "
+            "1700000000000, NULL, '2026-01-01T00:00:00.000Z', NULL, "
+            "'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+            (episode,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    calls: list[tuple[str, list[str]]] = []
+
+    class FakeManager:
+        def start_apply(self, _cs: str, op_ids: Any) -> None:
+            calls.append(("apply", list(op_ids)))
+
+        def start_undo(self, _cs: str, op_ids: Any) -> None:
+            calls.append(("undo", list(op_ids)))
+
+        async def stop(self) -> None:
+            return None
+
+    client.app.state.apply_manager = FakeManager()
+
+    response = client.post(
+        f"/api/items/{episode}/rename",
+        json={"target_path": "/TV/Show/Season 01/New Name.mkv"},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 202, response.text
+    changeset_id = response.json()["id"]
+    assert calls and calls[0][0] == "apply"
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        rows = connection.execute(
+            "SELECT kind, target_path FROM change_ops WHERE changeset_id = ?",
+            (changeset_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+    assert ("rename", "/Show/Season 01/New Name.mkv") in rows
+
+
+def test_rename_requires_csrf(
+    client: TestClient,
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/movie.mkv",
+        title="电影",
+        status="applied",
+    )
+
+    response = client.post(
+        f"/api/items/{item_id}/rename",
+        json={"target_path": "/TV/Movies/new.mkv"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "CSRF_INVALID"

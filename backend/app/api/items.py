@@ -24,6 +24,7 @@ from app.api.schemas import (
     ItemKindLiteral,
     ItemMatchDTO,
     ItemMetadataDTO,
+    ItemRenameDTO,
     ItemStatusLiteral,
     ItemSummaryDTO,
     PageDTO,
@@ -419,6 +420,27 @@ async def undo_item_operations(
     if manager is None:
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
     manager.start_undo(changeset.id, op_ids)
+    return ChangeSetAckDTO(id=changeset.id, status="applying")
+
+
+@router.post("/{item_id}/rename", response_model=ChangeSetAckDTO, status_code=202)
+async def rename_item(
+    item_id: str,
+    payload: ItemRenameDTO,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChangeSetAckDTO:
+    changeset, op_ids = await item_service.rename_item(
+        db, item_id, payload.target_path
+    )
+    changeset = await changeset_service.begin_apply(
+        db, changeset_id=changeset.id, op_ids=op_ids
+    )
+    manager = request.app.state.apply_manager
+    if manager is None:
+        raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
+    manager.start_apply(changeset.id, op_ids)
     return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 

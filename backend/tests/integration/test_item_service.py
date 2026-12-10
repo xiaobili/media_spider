@@ -1,10 +1,16 @@
 from pathlib import Path
 
 import pytest
-from app.core.errors import AppError, ErrorCode
-from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaItem
+from app.adapters.base import close_adapter
+from app.core.config import Settings
+from app.core.errors import AppError, ErrorCode, ValidationError
+from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
-from app.services import item_service
+from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
+from app.services import changeset_service, item_service
+from app.services.backup_service import BackupStore
+from app.services.endpoint_service import build_adapter
+from sqlalchemy import select
 
 
 @pytest.fixture
@@ -192,3 +198,180 @@ async def test_undo_item_selects_applied_subtree_ops(database: Database) -> None
     assert changeset.id == ops["changeset"]
     assert set(op_ids) == {ops["mkdir"], ops["move"], ops["nfo"]}
     assert ops["other"] not in op_ids
+
+
+def _write(path: Path, size: int = 100, mtime_ms: int = 1_700_000_000_000) -> None:
+    import os
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    os.utime(path, ns=(mtime_ms * 1_000_000, mtime_ms * 1_000_000))
+
+
+async def _seed_movie_media(
+    database: Database, media: Path
+) -> tuple[str, str, str]:
+    _write(media / "Movies" / "Movie" / "movie.mkv")
+    async with database.session_factory() as db:
+        endpoint = Endpoint(name="local", kind="local", base_url=str(media), root_path="/")
+        db.add(endpoint)
+        await db.flush()
+        library = Library(
+            name="Movies",
+            endpoint_id=endpoint.id,
+            root_path="/Movies",
+            media_type="movie",
+        )
+        db.add(library)
+        await db.flush()
+        item = MediaItem(
+            library_id=library.id,
+            kind="movie",
+            source_path="/Movie/movie.mkv",
+            parsed_title="Movie",
+            year=2026,
+            status="applied",
+        )
+        db.add(item)
+        await db.flush()
+        db.add(
+            MediaFile(
+                item_id=item.id,
+                path="/Movie/movie.mkv",
+                role="video",
+                size=100,
+                mtime_ms=1_700_000_000_000,
+                last_seen_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+        return library.id, item.id, endpoint.id
+
+
+async def test_rename_applied_movie_synthesizes_move_and_mkdir(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    library_id, item_id, endpoint_id = await _seed_movie_media(database, media)
+
+    async with database.session_factory() as db:
+        changeset, op_ids = await item_service.rename_item(
+            db, item_id, "/Movies/NewDir/New Name.mkv"
+        )
+        operations = list(
+            await db.scalars(
+                select(ChangeOp).where(ChangeOp.changeset_id == changeset.id)
+            )
+        )
+
+    assert changeset.status == "planned"
+    assert {operation.kind for operation in operations} == {"mkdir", "move"}
+    assert {operation.target_path for operation in operations} == {
+        "/NewDir",
+        "/NewDir/New Name.mkv",
+    }
+
+    settings = Settings(data_dir=tmp_path, secret_key="test", log_level="ERROR")
+    async with database.session_factory() as db:
+        await changeset_service.begin_apply(
+            db, changeset_id=changeset.id, op_ids=op_ids
+        )
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        adapter = build_adapter(endpoint)
+        try:
+            executor = ChangesetExecutor(
+                database,
+                library,
+                endpoint,
+                adapter,
+                BackupStore(database, settings.backups_files_dir),
+                WriteCoordinator(),
+            )
+            await executor.apply(changeset.id, op_ids)
+        finally:
+            await close_adapter(adapter)
+
+    assert (media / "Movies" / "NewDir" / "New Name.mkv").exists()
+    assert not (media / "Movies" / "Movie" / "movie.mkv").exists()
+
+
+async def test_rename_same_directory_uses_rename_op(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    _, item_id, _ = await _seed_movie_media(database, media)
+
+    async with database.session_factory() as db:
+        changeset, _ = await item_service.rename_item(
+            db, item_id, "/Movies/Movie/New Name.mkv"
+        )
+        operations = list(
+            await db.scalars(
+                select(ChangeOp).where(ChangeOp.changeset_id == changeset.id)
+            )
+        )
+
+    assert [operation.kind for operation in operations] == ["rename"]
+    assert operations[0].target_path == "/Movie/New Name.mkv"
+
+
+async def test_rename_rejects_tv_and_season(database: Database) -> None:
+    ids = await _seed_tree(database)
+
+    for item_id in (ids["show"], ids["season"]):
+        async with database.session_factory() as db:
+            with pytest.raises(AppError) as error:
+                await item_service.rename_item(db, item_id, "/TV/x.mkv")
+        assert error.value.code is ErrorCode.CONFLICT
+
+
+async def test_rename_rejects_path_outside_root(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    _, item_id, _ = await _seed_movie_media(database, media)
+
+    async with database.session_factory() as db:
+        with pytest.raises(ValidationError):
+            await item_service.rename_item(db, item_id, "/Other/x.mkv")
+
+
+async def test_rename_rejects_missing_or_multiple_video_files(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    _, item_id, _ = await _seed_movie_media(database, media)
+    async with database.session_factory() as db:
+        media_file = await db.scalar(
+            select(MediaFile).where(MediaFile.item_id == item_id)
+        )
+        assert media_file is not None
+        db.add(
+            MediaFile(
+                item_id=item_id,
+                path="/Movie/movie.4k.mkv",
+                role="video",
+                size=100,
+                mtime_ms=1_700_000_000_000,
+                last_seen_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+        with pytest.raises(AppError) as error:
+            await item_service.rename_item(db, item_id, "/Movies/Movie/new.mkv")
+    assert error.value.code is ErrorCode.CONFLICT
+
+
+async def test_rename_to_current_path_returns_no_changes(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    _, item_id, _ = await _seed_movie_media(database, media)
+
+    async with database.session_factory() as db:
+        with pytest.raises(AppError) as error:
+            await item_service.rename_item(db, item_id, "/Movies/Movie/movie.mkv")
+
+    assert error.value.code is ErrorCode.NO_CHANGES
