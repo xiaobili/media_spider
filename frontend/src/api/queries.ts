@@ -7,11 +7,14 @@ import type {
   ChangeSetDTO,
   ChangeSetSummaryDTO,
   EndpointDTO,
+  ItemDetailDTO,
+  ItemHistoryDTO,
   ItemSummaryDTO,
   LibraryDTO,
   PageOf,
   SettingsDTO,
 } from './types'
+import { flattenItemTree } from '@/lib/itemTree'
 import type { LibraryFilters } from '@/lib/library'
 
 export function useLibrariesQuery() {
@@ -106,5 +109,49 @@ export function useChangesetQuery(changesetId: MaybeRefOrGetter<string | null>) 
         `/api/changesets/${toValue(changesetId) ?? ''}`,
       ),
     enabled: computed(() => Boolean(toValue(changesetId))),
+  })
+}
+
+export function useItemQuery(itemId: MaybeRefOrGetter<string>) {
+  return useQuery({
+    queryKey: computed(() => queryKeys.item(toValue(itemId))),
+    queryFn: () =>
+      apiRequest<ItemDetailDTO>(`/api/items/${toValue(itemId)}`),
+    enabled: computed(() => Boolean(toValue(itemId))),
+  })
+}
+
+export function useItemTreeQuery(itemId: MaybeRefOrGetter<string>) {
+  return useQuery({
+    queryKey: computed(() => queryKeys.itemTree(toValue(itemId))),
+    queryFn: async () => {
+      const top = await apiRequest<ItemDetailDTO>(
+        `/api/items/${toValue(itemId)}`,
+      )
+      const seasonChildren = top.children.filter(
+        (child) => child.kind === 'season',
+      )
+      const seasonDetails = await Promise.all(
+        seasonChildren.map((season) =>
+          apiRequest<ItemDetailDTO>(`/api/items/${season.id}`),
+        ),
+      )
+      return flattenItemTree(top, seasonDetails)
+    },
+    enabled: computed(() => Boolean(toValue(itemId))),
+  })
+}
+
+export function useItemHistoryQuery(
+  itemId: MaybeRefOrGetter<string>,
+  page = 1,
+) {
+  return useQuery({
+    queryKey: computed(() => queryKeys.itemHistory(toValue(itemId), page)),
+    queryFn: () =>
+      apiRequest<ItemHistoryDTO>(`/api/items/${toValue(itemId)}/history`, {
+        query: { page, page_size: 20 },
+      }),
+    enabled: computed(() => Boolean(toValue(itemId))),
   })
 }
