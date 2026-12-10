@@ -192,3 +192,158 @@ async def test_edit_pending_op_on_partially_applied_changeset(
 
     assert updated.id == video.id
     assert updated.status in {"pending", "failed"}
+
+
+async def test_toggle_persists_gate(database: Database, tmp_path: Path) -> None:
+    from app.db.models import ChangeOp
+
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id = await seed(database, media)
+    await add_movie(database, library_id, name="A", confidence=70)
+
+    async with database.session_factory() as db:
+        changeset = await changeset_service.create_changeset(db, library_id=library_id)
+        operations = await changeset_service.get_operations(db, changeset.id)
+        video = next(op for op in operations if op.kind == "move")
+        await changeset_service.update_operation(
+            db, changeset_id=changeset.id, operation_id=video.id, enabled=False
+        )
+        await changeset_service.update_operation(
+            db, changeset_id=changeset.id, operation_id=video.id, enabled=True
+        )
+        video_id = video.id
+
+    async with database.session_factory() as db:
+        stored = await db.get(ChangeOp, video_id)
+    assert stored is not None
+    assert (stored.payload_json or {}).get("gate") == "review"
+
+
+async def test_failed_operation_can_be_edited(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id = await seed(database, media)
+    await add_movie(database, library_id, name="A", confidence=70)
+    await add_movie(database, library_id, name="B", confidence=70)
+    # Point B's file at a missing path so plan-time preflight fails it while A
+    # keeps the changeset creatable.
+    async with database.session_factory() as db:
+        from app.db.models import MediaFile
+        from sqlalchemy import update
+
+        await db.execute(
+            update(MediaFile)
+            .where(MediaFile.path == "/B/old.mkv")
+            .values(path="/B/missing.mkv")
+        )
+        await db.commit()
+        changeset = await changeset_service.create_changeset(db, library_id=library_id)
+        operations = await changeset_service.get_operations(db, changeset.id)
+        failed = next(op for op in operations if op.status == "failed")
+        updated = await changeset_service.update_operation(
+            db,
+            changeset_id=changeset.id,
+            operation_id=failed.id,
+            target_path="/B/fixed.mkv",
+            target_provided=True,
+        )
+
+    assert updated.id == failed.id
+    assert updated.status == "failed"
+
+
+async def test_edit_preserves_gate_after_threshold_change(
+    database: Database, tmp_path: Path
+) -> None:
+    from app.db.models import ChangeOp, Library
+
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id = await seed(database, media)
+    await add_movie(database, library_id, name="A", confidence=70)
+
+    async with database.session_factory() as db:
+        changeset = await changeset_service.create_changeset(db, library_id=library_id)
+        operations = await changeset_service.get_operations(db, changeset.id)
+        video = next(op for op in operations if op.kind == "move")
+        auto_before = changeset.stats_json["auto"]
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.auto_threshold = 50
+        library.review_threshold = 40
+        await db.commit()
+        await changeset_service.update_operation(
+            db,
+            changeset_id=changeset.id,
+            operation_id=video.id,
+            target_path="/A (2026)/edited.mkv",
+            target_provided=True,
+        )
+        video_id = video.id
+        changeset_id = changeset.id
+        auto_after_update = changeset.stats_json["auto"]
+
+    async with database.session_factory() as db:
+        stored = await db.get(ChangeOp, video_id)
+        refreshed = await db.get(type(changeset), changeset_id)
+    assert stored is not None and (stored.payload_json or {}).get("gate") == "review"
+    assert refreshed is not None and refreshed.stats_json["auto"] == auto_before
+    assert auto_after_update == auto_before
+
+
+async def test_concurrent_begin_apply_claims_one_library(
+    database: Database, tmp_path: Path
+) -> None:
+    import asyncio
+
+    from app.core.errors import AppError, ErrorCode
+    from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
+
+    async with database.session_factory() as db:
+        endpoint = Endpoint(
+            name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+        )
+        db.add(endpoint)
+        await db.flush()
+        library = Library(
+            name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+        )
+        db.add(library)
+        await db.flush()
+        changesets = []
+        for _ in range(2):
+            changeset = ChangeSet(
+                library_id=library.id, status="planned", policy="review_all", stats_json={}
+            )
+            db.add(changeset)
+            await db.flush()
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    kind="mkdir",
+                    target_path="/A",
+                    payload_json={"gate": "review"},
+                    status="pending",
+                )
+            )
+            changesets.append(changeset.id)
+        await db.commit()
+
+    async def claim(changeset_id: str) -> Exception | None:
+        async with database.session_factory() as session:
+            try:
+                await changeset_service.begin_apply(
+                    session, changeset_id=changeset_id
+                )
+            except AppError as exc:
+                return exc
+        return None
+
+    results = await asyncio.gather(*(claim(cid) for cid in changesets))
+
+    errors = [result for result in results if isinstance(result, AppError)]
+    assert len(errors) == 1
+    assert errors[0].code is ErrorCode.LIBRARY_BUSY

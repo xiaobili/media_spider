@@ -1,11 +1,14 @@
 """Change set creation, persistence and operation editing."""
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.adapters.base import close_adapter
 from app.core.errors import (
@@ -69,6 +72,18 @@ def auto_operation_ids(operations: Sequence[ChangeOp]) -> list[str]:
         if operation.status == OpStatus.PENDING.value
         and _operation_payload(operation).get("gate") == gating_service.GATE_AUTO
     ]
+
+
+_apply_locks: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, asyncio.Lock]
+] = WeakKeyDictionary()
+
+
+def _library_lock(library_id: str) -> asyncio.Lock:
+    """Serialize apply/undo claims per library within this process."""
+    loop = asyncio.get_running_loop()
+    locks = _apply_locks.setdefault(loop, {})
+    return locks.setdefault(library_id, asyncio.Lock())
 
 
 async def create_changeset(
@@ -242,10 +257,14 @@ async def update_operation(
     operation = await db.get(ChangeOp, operation_id)
     if operation is None or operation.changeset_id != changeset_id:
         raise NotFoundError("变更操作不存在")
-    if operation.status not in (OpStatus.PENDING.value, OpStatus.SKIPPED.value):
+    if operation.status not in (
+        OpStatus.PENDING.value,
+        OpStatus.SKIPPED.value,
+        OpStatus.FAILED.value,
+    ):
         raise AppError(
             code=ErrorCode.CHANGESET_STATE_INVALID,
-            message="只能编辑待应用或已跳过的操作",
+            message="只能编辑待应用、已跳过或失败的操作",
         )
 
     library = await db.get(Library, changeset.library_id)
@@ -283,6 +302,7 @@ async def update_operation(
         operation.error = None
         payload.pop("gate", None)
         operation.payload_json = payload
+        flag_modified(operation, "payload_json")
     else:
         operation.status = OpStatus.PENDING.value
         operation.error = None
@@ -298,15 +318,15 @@ async def update_operation(
             await close_adapter(adapter)
         operation.status = result.status
         operation.error = result.error
-        if operation.status == OpStatus.PENDING.value:
-            [gate] = gating_service.assign_gates(
+        if operation.status == OpStatus.PENDING.value and not payload.get("gate"):
+            [payload["gate"]] = gating_service.assign_gates(
                 [result],
                 apply_policy=library.apply_policy,
                 auto_threshold=library.auto_threshold,
                 review_threshold=library.review_threshold,
             )
-            payload["gate"] = gate
         operation.payload_json = payload
+        flag_modified(operation, "payload_json")
 
     operations = await get_operations(db, changeset_id)
     items = int((changeset.stats_json or {}).get("items", 0))
@@ -387,21 +407,22 @@ async def begin_apply(
             code=ErrorCode.CHANGESET_STATE_INVALID,
             message="当前变更单状态不允许应用",
         )
-    await _ensure_library_free(db, changeset.library_id, changeset.id)
-    statement = select(func.count()).select_from(ChangeOp).where(
-        ChangeOp.changeset_id == changeset.id,
-        ChangeOp.status == OpStatus.PENDING.value,
-    )
-    if op_ids:
-        statement = statement.where(ChangeOp.id.in_(list(op_ids)))
-    pending = await db.scalar(statement)
-    if not pending:
-        raise AppError(
-            code=ErrorCode.CHANGESET_STATE_INVALID,
-            message="没有可应用的操作",
+    async with _library_lock(changeset.library_id):
+        await _ensure_library_free(db, changeset.library_id, changeset.id)
+        statement = select(func.count()).select_from(ChangeOp).where(
+            ChangeOp.changeset_id == changeset.id,
+            ChangeOp.status == OpStatus.PENDING.value,
         )
-    changeset.status = ChangeSetStatus.APPLYING.value
-    await db.commit()
+        if op_ids:
+            statement = statement.where(ChangeOp.id.in_(list(op_ids)))
+        pending = await db.scalar(statement)
+        if not pending:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message="没有可应用的操作",
+            )
+        changeset.status = ChangeSetStatus.APPLYING.value
+        await db.commit()
     return changeset
 
 
@@ -420,19 +441,20 @@ async def begin_undo(
             code=ErrorCode.CHANGESET_STATE_INVALID,
             message="当前变更单状态不允许撤销",
         )
-    await _ensure_library_free(db, changeset.library_id, changeset.id)
-    statement = select(func.count()).select_from(ChangeOp).where(
-        ChangeOp.changeset_id == changeset.id,
-        ChangeOp.status == OpStatus.APPLIED.value,
-    )
-    if op_ids:
-        statement = statement.where(ChangeOp.id.in_(list(op_ids)))
-    applied = await db.scalar(statement)
-    if not applied:
-        raise AppError(
-            code=ErrorCode.CHANGESET_STATE_INVALID,
-            message="没有可撤销的操作",
+    async with _library_lock(changeset.library_id):
+        await _ensure_library_free(db, changeset.library_id, changeset.id)
+        statement = select(func.count()).select_from(ChangeOp).where(
+            ChangeOp.changeset_id == changeset.id,
+            ChangeOp.status == OpStatus.APPLIED.value,
         )
-    changeset.status = ChangeSetStatus.APPLYING.value
-    await db.commit()
+        if op_ids:
+            statement = statement.where(ChangeOp.id.in_(list(op_ids)))
+        applied = await db.scalar(statement)
+        if not applied:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message="没有可撤销的操作",
+            )
+        changeset.status = ChangeSetStatus.APPLYING.value
+        await db.commit()
     return changeset
