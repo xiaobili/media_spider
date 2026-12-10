@@ -7,6 +7,7 @@ import type {
   ChangeSetDTO,
   ChangeSetSummaryDTO,
   EndpointDTO,
+  HealthDTO,
   ItemDetailDTO,
   ItemHistoryDTO,
   ItemSummaryDTO,
@@ -172,5 +173,13 @@ export function useRunQuery(runId: MaybeRefOrGetter<string | null>) {
     queryKey: computed(() => queryKeys.run(toValue(runId) ?? '')),
     queryFn: () => apiRequest<RunDTO>(`/api/runs/${toValue(runId) ?? ''}`),
     enabled: computed(() => Boolean(toValue(runId))),
+  })
+}
+
+export function useHealthQuery() {
+  return useQuery({
+    queryKey: queryKeys.health,
+    queryFn: () => apiRequest<HealthDTO>('/api/health'),
+    staleTime: 30_000,
   })
 }
