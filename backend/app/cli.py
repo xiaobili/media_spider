@@ -5,10 +5,12 @@ import json
 from typing import Any
 
 import typer
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app import __version__
+from app.api.schemas import LibraryScheduleDTO
 from app.core.config import Settings
 from app.core.crypto import SecretCipher, load_or_create_secret_key
 from app.core.errors import AppError
@@ -157,6 +159,14 @@ def library_add(
     ),
     auto_threshold: int = typer.Option(90, help="Auto-apply threshold (0-100)"),
     review_threshold: int = typer.Option(60, help="Review threshold (0-100)"),
+    schedule_enabled: bool = typer.Option(
+        False, "--schedule-enabled", help="Enable the library schedule"
+    ),
+    schedule_mode: str = typer.Option(
+        "interval", help="interval or cron"
+    ),
+    interval_minutes: int = typer.Option(60, help="Interval in minutes"),
+    cron: str | None = typer.Option(None, help="5-field crontab for cron mode"),
 ) -> None:
     """Create a media library."""
     try:
@@ -169,6 +179,10 @@ def library_add(
                 apply_policy,
                 auto_threshold,
                 review_threshold,
+                schedule_enabled,
+                schedule_mode,
+                interval_minutes,
+                cron,
             )
         )
     except AppError as exc:
@@ -187,6 +201,10 @@ async def _library_add(
     apply_policy: str,
     auto_threshold: int,
     review_threshold: int,
+    schedule_enabled: bool,
+    schedule_mode: str,
+    interval_minutes: int,
+    cron: str | None,
 ) -> dict[str, Any]:
     if media_type not in {"movie", "tv", "anime"}:
         raise ValueError("media_type must be movie, tv or anime")
@@ -196,6 +214,17 @@ async def _library_add(
         raise ValueError("thresholds must be between 0 and 100")
     if auto_threshold < review_threshold:
         raise ValueError("auto_threshold must be >= review_threshold")
+    try:
+        schedule = LibraryScheduleDTO(
+            enabled=schedule_enabled,
+            mode=schedule_mode,
+            interval_minutes=interval_minutes,
+            cron=cron,
+        )
+    except PydanticValidationError as exc:
+        errors = exc.errors()
+        message = errors[0].get("msg", "invalid schedule") if errors else "invalid schedule"
+        raise ValueError(message) from exc
     settings = _settings()
     database, _ = await _prepare(settings)
     try:
@@ -214,6 +243,7 @@ async def _library_add(
                 auto_threshold=auto_threshold,
                 review_threshold=review_threshold,
                 scan_options_json={"min_size_mb": 0},
+                schedule_json=schedule.model_dump(),
             )
             db.add(library)
             await db.commit()
@@ -223,6 +253,7 @@ async def _library_add(
                 "apply_policy": library.apply_policy,
                 "auto_threshold": library.auto_threshold,
                 "review_threshold": library.review_threshold,
+                "schedule": schedule.model_dump(),
             }
     finally:
         await database.dispose()
