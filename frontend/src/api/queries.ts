@@ -12,6 +12,7 @@ import type {
   ItemSummaryDTO,
   LibraryDTO,
   PageOf,
+  RunDTO,
   SettingsDTO,
 } from './types'
 import { flattenItemTree } from '@/lib/itemTree'
@@ -153,5 +154,23 @@ export function useItemHistoryQuery(
         query: { page, page_size: 20 },
       }),
     enabled: computed(() => Boolean(toValue(itemId))),
+  })
+}
+
+export function useRunsQuery(filters: MaybeRefOrGetter<Record<string, unknown>> = {}) {
+  return useQuery({
+    queryKey: computed(() => queryKeys.runs(toValue(filters))),
+    queryFn: () =>
+      apiRequest<PageOf<RunDTO>>('/api/runs', {
+        query: { page_size: 20, ...toValue(filters) },
+      }),
+  })
+}
+
+export function useRunQuery(runId: MaybeRefOrGetter<string | null>) {
+  return useQuery({
+    queryKey: computed(() => queryKeys.run(toValue(runId) ?? '')),
+    queryFn: () => apiRequest<RunDTO>(`/api/runs/${toValue(runId) ?? ''}`),
+    enabled: computed(() => Boolean(toValue(runId))),
   })
 }
