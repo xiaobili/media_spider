@@ -152,10 +152,25 @@ def library_add(
     endpoint: str = typer.Option(..., help="Endpoint id"),
     root_path: str = typer.Option(..., help="Library root path inside the endpoint"),
     media_type: str = typer.Option(..., help="movie, tv or anime"),
+    apply_policy: str = typer.Option(
+        "review_all", help="review_all or auto"
+    ),
+    auto_threshold: int = typer.Option(90, help="Auto-apply threshold (0-100)"),
+    review_threshold: int = typer.Option(60, help="Review threshold (0-100)"),
 ) -> None:
     """Create a media library."""
     try:
-        result = asyncio.run(_library_add(name, endpoint, root_path, media_type))
+        result = asyncio.run(
+            _library_add(
+                name,
+                endpoint,
+                root_path,
+                media_type,
+                apply_policy,
+                auto_threshold,
+                review_threshold,
+            )
+        )
     except AppError as exc:
         _abort(exc)
     except ValueError as exc:
@@ -165,10 +180,22 @@ def library_add(
 
 
 async def _library_add(
-    name: str, endpoint_id: str, root_path: str, media_type: str
+    name: str,
+    endpoint_id: str,
+    root_path: str,
+    media_type: str,
+    apply_policy: str,
+    auto_threshold: int,
+    review_threshold: int,
 ) -> dict[str, Any]:
     if media_type not in {"movie", "tv", "anime"}:
         raise ValueError("media_type must be movie, tv or anime")
+    if apply_policy not in {"review_all", "auto"}:
+        raise ValueError("apply_policy must be review_all or auto")
+    if not 0 <= auto_threshold <= 100 or not 0 <= review_threshold <= 100:
+        raise ValueError("thresholds must be between 0 and 100")
+    if auto_threshold < review_threshold:
+        raise ValueError("auto_threshold must be >= review_threshold")
     settings = _settings()
     database, _ = await _prepare(settings)
     try:
@@ -183,11 +210,20 @@ async def _library_add(
                 endpoint_id=endpoint_id,
                 root_path=normalize_logical_path(root_path),
                 media_type=media_type,
+                apply_policy=apply_policy,
+                auto_threshold=auto_threshold,
+                review_threshold=review_threshold,
                 scan_options_json={"min_size_mb": 0},
             )
             db.add(library)
             await db.commit()
-            return {"id": library.id, "name": library.name}
+            return {
+                "id": library.id,
+                "name": library.name,
+                "apply_policy": library.apply_policy,
+                "auto_threshold": library.auto_threshold,
+                "review_threshold": library.review_threshold,
+            }
     finally:
         await database.dispose()
 
@@ -287,23 +323,51 @@ async def _plan_command(
                 public_base_url=settings.public_base_url,
             )
             operations = await changeset_service.get_operations(db, changeset.id)
-            return {
-                "id": changeset.id,
-                "status": changeset.status,
-                "stats": changeset.stats_json,
-                "operations": [
-                    {
-                        "id": operation.id,
-                        "kind": operation.kind,
-                        "role": operation.role,
-                        "source_path": operation.source_path,
-                        "target_path": operation.target_path,
-                        "status": operation.status,
-                        "error": operation.error,
-                    }
-                    for operation in operations
-                ],
-            }
+        changeset_id = changeset.id
+        auto_ids = changeset_service.auto_operation_ids(operations)
+        auto_apply = "none"
+        if changeset.policy == "auto" and auto_ids:
+            try:
+                async with database.session_factory() as db:
+                    await changeset_service.begin_apply(
+                        db, changeset_id=changeset_id, op_ids=auto_ids
+                    )
+            except AppError:
+                auto_apply = "skipped_busy"
+            else:
+                manager = ApplyManager(database, settings)
+                manager.start_apply(changeset_id, auto_ids)
+                while True:
+                    async with database.session_factory() as db:
+                        current = await db.get(ChangeSet, changeset_id)
+                    if current is None or current.status != "applying":
+                        break
+                    await asyncio.sleep(0.05)
+                auto_apply = "started"
+
+        async with database.session_factory() as db:
+            current = await db.get(ChangeSet, changeset_id)
+            operations = await changeset_service.get_operations(db, changeset_id)
+        if current is None:
+            raise ValueError("变更单不存在")
+        return {
+            "id": current.id,
+            "status": current.status,
+            "stats": current.stats_json,
+            "auto_apply": auto_apply,
+            "operations": [
+                {
+                    "id": operation.id,
+                    "kind": operation.kind,
+                    "role": operation.role,
+                    "source_path": operation.source_path,
+                    "target_path": operation.target_path,
+                    "status": operation.status,
+                    "error": operation.error,
+                }
+                for operation in operations
+            ],
+        }
     finally:
         await database.dispose()
 
