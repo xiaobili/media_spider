@@ -1,0 +1,45 @@
+import type { components } from './schema'
+
+type Schemas = components['schemas']
+
+export type HealthDTO = Schemas['HealthDTO']
+export type UserDTO = Schemas['UserDTO']
+export type AuthSessionDTO = Schemas['AuthSessionDTO']
+export type MeDTO = Schemas['MeDTO']
+export type EndpointDTO = Schemas['EndpointDTO']
+export type EndpointCreateDTO = Schemas['EndpointCreateDTO']
+export type EndpointTestDTO = Schemas['EndpointTestDTO']
+export type LibraryDTO = Schemas['LibraryDTO']
+export type LibraryCreateDTO = Schemas['LibraryCreateDTO']
+export type LibraryUpdateDTO = Schemas['LibraryUpdateDTO']
+export type LibraryStatsDTO = Schemas['LibraryStatsDTO']
+export type LibraryScheduleDTO = Schemas['LibraryScheduleDTO']
+export type ScanOptionsDTO = Schemas['ScanOptionsDTO']
+export type StrmOptionsDTO = Schemas['StrmOptionsDTO']
+export type ItemSummaryDTO = Schemas['ItemSummaryDTO']
+export type ItemDetailDTO = Schemas['ItemDetailDTO']
+export type ItemMetadataDTO = Schemas['ItemMetadataDTO']
+export type CandidateDTO = Schemas['CandidateDTO']
+export type ItemFileDTO = Schemas['ItemFileDTO']
+export type ItemHistoryDTO = Schemas['ItemHistoryDTO']
+export type ItemHistoryEntryDTO = Schemas['ItemHistoryEntryDTO']
+export type ItemRenameDTO = Schemas['ItemRenameDTO']
+export type ItemMatchDTO = Schemas['ItemMatchDTO']
+export type RunDTO = Schemas['RunDTO']
+export type RunAcceptedDTO = Schemas['RunAcceptedDTO']
+export type ChangeSetDTO = Schemas['ChangeSetDTO']
+export type ChangeSetSummaryDTO = Schemas['ChangeSetSummaryDTO']
+export type ChangeOpDTO = Schemas['ChangeOpDTO']
+export type SettingsDTO = Schemas['SettingsDTO']
+export type ProviderConfigDTO = Schemas['ProviderConfigDTO']
+export type ProviderConfigUpdateDTO = Schemas['ProviderConfigUpdateDTO']
+export type NamingTemplateDTO = Schemas['NamingTemplateDTO']
+export type EmbySettingsDTO = Schemas['EmbySettingsDTO']
+export type NotificationSettingsDTO = Schemas['NotificationSettingsDTO']
+export type SettingsTestDTO = Schemas['SettingsTestDTO']
+export type PageOf<T> = {
+  items: T[]
+  page: number
+  page_size: number
+  total: number
+}
