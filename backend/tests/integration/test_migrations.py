@@ -89,3 +89,17 @@ def test_upgrade_adds_schedule_json_to_existing_libraries_table(tmp_path: Path) 
         }
     engine.dispose()
     assert "schedule_json" in columns
+
+
+def test_upgrade_adds_status_before_ignore_to_media_items(tmp_path: Path) -> None:
+    url = _sync_url(tmp_path)
+
+    upgrade_to_head(url)
+
+    engine = create_engine(url)
+    with engine.connect() as connection:
+        columns = {
+            column["name"] for column in inspect(connection).get_columns("media_items")
+        }
+    engine.dispose()
+    assert "status_before_ignore" in columns

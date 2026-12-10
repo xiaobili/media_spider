@@ -210,6 +210,7 @@ class MediaItem(Base):
     episode_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Text)
+    status_before_ignore: Mapped[str | None] = mapped_column(Text, nullable=True)
     confidence: Mapped[int | None] = mapped_column(Integer, nullable=True)
     match_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
     match_id: Mapped[str | None] = mapped_column(Text, nullable=True)

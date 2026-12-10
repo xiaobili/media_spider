@@ -37,7 +37,7 @@ from app.db.models import Candidate, Library, MediaFile, MediaItem
 from app.domain.enums import ItemKind
 from app.pipeline.scraper import Scraper
 from app.providers.registry import build_providers, close_providers
-from app.services import run_service
+from app.services import item_service, run_service
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -334,6 +334,28 @@ async def get_item(
     db: AsyncSession = Depends(get_db_session),
 ) -> ItemDetailDTO:
     item = await _get_item(db, item_id)
+    library = await _get_library(db, item.library_id)
+    return await _detail(db, item, library)
+
+
+@router.post("/{item_id}/ignore", response_model=ItemDetailDTO)
+async def ignore_item(
+    item_id: str,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ItemDetailDTO:
+    item = await item_service.ignore_item(db, item_id)
+    library = await _get_library(db, item.library_id)
+    return await _detail(db, item, library)
+
+
+@router.post("/{item_id}/restore", response_model=ItemDetailDTO)
+async def restore_item(
+    item_id: str,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ItemDetailDTO:
+    item = await item_service.restore_item(db, item_id)
     library = await _get_library(db, item.library_id)
     return await _detail(db, item, library)
 
