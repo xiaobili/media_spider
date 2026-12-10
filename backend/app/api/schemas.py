@@ -543,6 +543,22 @@ class ProviderConfigDTO(BaseModel):
     credentials_masked: str | None
 
 
+class ProviderConfigUpdateDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: ProviderNameLiteral
+    enabled: bool | None = None
+    priority: int | None = Field(default=None, ge=0)
+    api_key: str | None = None
+    access_token: str | None = None
+    token: str | None = None
+
+
+class SettingsTestDTO(BaseModel):
+    ok: bool
+    message: str | None = None
+
+
 class NamingTemplateDTO(BaseModel):
     id: str
     name: str

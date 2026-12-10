@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.emby import EmbyClient
 from app.api.deps import (
     AuthContext,
     get_cipher,
@@ -28,11 +29,14 @@ from app.api.schemas import (
     NotificationSettingsDTO,
     NotificationSettingsUpdateDTO,
     ProviderConfigDTO,
+    ProviderConfigUpdateDTO,
     ProviderNameLiteral,
     SettingsDTO,
+    SettingsTestDTO,
 )
 from app.core.config import Settings
 from app.core.crypto import SecretCipher, mask_secret
+from app.core.errors import ValidationError
 from app.db.models import NamingTemplate, ProviderConfig
 from app.domain.enums import MediaType, ProviderName
 from app.services import emby_service, naming_service, notification_service
@@ -202,6 +206,70 @@ async def put_emby(
     return _emby_dto(config, cipher)
 
 
+@router.put("/providers", response_model=ProviderConfigDTO)
+async def put_provider(
+    payload: ProviderConfigUpdateDTO,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+    cipher: SecretCipher = Depends(get_cipher),
+) -> ProviderConfigDTO:
+    fields = payload.model_fields_set
+    provider = ProviderName(payload.provider)
+    if provider is ProviderName.TMDB and "token" in fields and payload.token:
+        raise ValidationError("TMDB 使用 api_key / access_token，不接受 token")
+    if provider is ProviderName.BANGUMI and "api_key" in fields and payload.api_key:
+        raise ValidationError("Bangumi 使用 token，不接受 api_key")
+
+    row = await db.scalar(
+        select(ProviderConfig).where(ProviderConfig.provider == provider.value)
+    )
+    if row is None:
+        row = ProviderConfig(
+            provider=provider.value,
+            enabled=False,
+            priority=0,
+        )
+        db.add(row)
+        await db.flush()
+
+    if "enabled" in fields and payload.enabled is not None:
+        row.enabled = payload.enabled
+    if "priority" in fields and payload.priority is not None:
+        row.priority = payload.priority
+
+    credentials: dict[str, str] = {}
+    if row.credentials_enc:
+        try:
+            credentials = json.loads(cipher.decrypt(row.credentials_enc))
+        except (ValueError, json.JSONDecodeError):
+            credentials = {}
+
+    def apply_secret(name: str, value: str | None) -> None:
+        if value is None:
+            credentials.pop(name, None)
+        elif value != "":
+            credentials[name] = value
+
+    if provider is ProviderName.TMDB:
+        if "api_key" in fields:
+            apply_secret("api_key", payload.api_key)
+        if "access_token" in fields:
+            apply_secret("access_token", payload.access_token)
+    else:
+        if "token" in fields:
+            apply_secret("token", payload.token)
+        if "access_token" in fields:
+            apply_secret("token", payload.access_token)
+
+    row.credentials_enc = (
+        cipher.encrypt(json.dumps(credentials, ensure_ascii=False))
+        if credentials
+        else None
+    )
+    await db.commit()
+    return _provider_dto(provider, row, cipher)
+
+
 @router.put("/templates", response_model=list[NamingTemplateDTO])
 async def put_templates(
     payload: list[NamingTemplateUpsertDTO],
@@ -222,3 +290,31 @@ async def put_templates(
         ],
     )
     return [_template_dto(row) for row in rows]
+
+
+@router.post("/emby/test", response_model=SettingsTestDTO)
+async def test_emby(
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+    cipher: SecretCipher = Depends(get_cipher),
+) -> SettingsTestDTO:
+    config = await emby_service.load_config(db)
+    api_key = emby_service.decrypt_api_key(cipher, config)
+    if not config.base_url or not api_key:
+        return SettingsTestDTO(ok=False, message="未配置 Emby 地址或 API Key")
+    try:
+        async with EmbyClient(config.base_url, api_key) as client:
+            latency = await client.ping()
+    except Exception as exc:
+        return SettingsTestDTO(ok=False, message=str(exc) or exc.__class__.__name__)
+    return SettingsTestDTO(ok=True, message=f"连接成功（{latency} ms）")
+
+
+@router.post("/notifications/test", response_model=SettingsTestDTO)
+async def test_notifications(
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> SettingsTestDTO:
+    config = await notification_service.load_config(db)
+    ok, message = await notification_service.send_test(config)
+    return SettingsTestDTO(ok=ok, message=message)

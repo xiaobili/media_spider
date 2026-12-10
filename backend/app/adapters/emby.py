@@ -1,5 +1,6 @@
 """Minimal Emby/Jellyfin client used for post-apply refreshes (M4 Task 5)."""
 
+import time
 from urllib.parse import quote
 
 import httpx
@@ -30,6 +31,15 @@ class EmbyClient:
 
     async def refresh_library(self) -> None:
         await self._post("/Library/Refresh")
+
+    async def ping(self) -> int:
+        """Probe ``/System/Info`` and return latency in milliseconds."""
+        started = time.perf_counter()
+        response = await self._client.get(
+            self.base_url + "/System/Info", headers=self._headers
+        )
+        response.raise_for_status()
+        return int((time.perf_counter() - started) * 1000)
 
     async def _post(self, path: str) -> None:
         response = await self._client.post(self.base_url + path, headers=self._headers)

@@ -61,6 +61,22 @@ async def save_config(db: AsyncSession, config: NotificationConfig) -> None:
     await db.commit()
 
 
+async def send_test(config: NotificationConfig) -> tuple[bool, str | None]:
+    """POST one test event and report the result to the caller."""
+    if not configured(config) or not config.webhook_url:
+        return False, "未配置可用的 webhook"
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                config.webhook_url,
+                json={"event": "notification.test", "occurred_at": utc_now_iso()},
+            )
+            response.raise_for_status()
+    except Exception as exc:
+        return False, str(exc) or exc.__class__.__name__
+    return True, None
+
+
 async def notify(database: Database, event: str, payload: dict[str, Any]) -> None:
     """POST one event; any failure is logged and never propagated."""
     try:
