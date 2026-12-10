@@ -42,6 +42,18 @@ async def create_changeset(
         public_base_url=request.app.state.settings.public_base_url,
     )
     operations = await changeset_service.get_operations(db, changeset.id)
+    manager = request.app.state.apply_manager
+    if changeset.policy == "auto" and manager is not None:
+        auto_ids = changeset_service.auto_operation_ids(operations)
+        if auto_ids:
+            try:
+                changeset = await changeset_service.begin_apply(
+                    db, changeset_id=changeset.id, op_ids=auto_ids
+                )
+            except AppError:
+                pass
+            else:
+                manager.start_apply(changeset.id, auto_ids)
     return changeset_to_dto(changeset, operations)
 
 

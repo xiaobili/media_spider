@@ -87,3 +87,53 @@ def test_group_operations_groups_by_item(reverse: bool) -> None:
     )
 
     assert sorted(len(group) for group in groups) == [1, 2]
+
+
+async def test_fail_with_pending_ops_marks_partially_applied(tmp_path) -> None:
+    from app.core.config import Settings
+    from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'manager.db'}")
+    await database.create_all()
+    try:
+        async with database.session_factory() as db:
+            endpoint = Endpoint(
+                name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+            )
+            db.add(endpoint)
+            await db.flush()
+            library = Library(
+                name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+            )
+            db.add(library)
+            await db.flush()
+            changeset = ChangeSet(
+                library_id=library.id, status="applying", policy="auto", stats_json={}
+            )
+            db.add(changeset)
+            await db.flush()
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    kind="write_text",
+                    target_path="/a.nfo",
+                    payload_json={"gate": "review"},
+                    status="pending",
+                )
+            )
+            await db.commit()
+            changeset_id = changeset.id
+
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="manager-secret", log_level="ERROR"),
+        )
+        await manager._fail(changeset_id, RuntimeError("boom"))
+
+        async with database.session_factory() as db:
+            stored = await db.get(ChangeSet, changeset_id)
+        assert stored is not None and stored.status == "partially_applied"
+    finally:
+        await database.dispose()

@@ -5,7 +5,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.adapters.base import close_adapter
 from app.core.config import Settings
@@ -94,7 +94,17 @@ class ApplyManager:
                 changeset = await db.get(ChangeSet, changeset_id)
                 if changeset is None or changeset.status != "applying":
                     return
-                changeset.status = "failed"
+                pending = await db.scalar(
+                    select(func.count())
+                    .select_from(ChangeOp)
+                    .where(
+                        ChangeOp.changeset_id == changeset_id,
+                        ChangeOp.status == "pending",
+                    )
+                )
+                changeset.status = (
+                    "partially_applied" if int(pending or 0) > 0 else "failed"
+                )
                 running = (
                     await db.scalars(
                         select(ChangeOp).where(
