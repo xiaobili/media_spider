@@ -3,7 +3,7 @@
 > 面向个人 NAS 的 OpenList / 本地媒体库刮削与重命名工具
 > 后端：Python 3.12 + FastAPI + SQLAlchemy 2.0 + SQLite
 > 文档状态：设计稿 v0.1 · 2026-12-09
-> 实现状态：P0 + M1a + M1b + M2 + M3 已实现（2026-12-10，代码见 `backend/`，任务记录见 `tasks/plan.md`、`tasks/m1b-plan.md`、`tasks/m2-plan.md`、`tasks/m3-plan.md`）；M4 起未开始。
+> 实现状态：P0 + M1a + M1b + M2 + M3 + M4 已实现（2026-12-10，代码见 `backend/`，任务记录见 `tasks/plan.md`、`tasks/m1b-plan.md`、`tasks/m2-plan.md`、`tasks/m3-plan.md`、`tasks/m4-plan.md`）；M5 起未开始。
 > 上位文档：`docs/design.md`（产品与总体设计）
 > 本文档负责：模块边界、数据库 DDL、API 契约、流水线算法、适配器语义、错误码、测试与实施顺序。
 

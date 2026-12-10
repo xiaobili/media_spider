@@ -1,4 +1,4 @@
-# MediaSpider Backend（P0 + M1a + M1b + M2 + M3）
+# MediaSpider Backend（P0 + M1a + M1b + M2 + M3 + M4）
 
 OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQLite → API / SSE / CLI。
 设计与契约以 `../docs/backend-design.md` 为准。
@@ -14,7 +14,10 @@ OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQL
   启动恢复、覆盖写备份、Apply/Undo API 与 CLI。
 - **M3**：OpenList 端点适配（token / 用户名密码登录）、能力探测、分页读写、
   `File-Path` 上传编码探测与缓存、QUARK get+list 一致性轮询、覆盖写、备份恢复。
-- **未实现**：NFO / 海报 / STRM / Emby（M4）、自动应用阈值（M5）、定时任务（M6）。
+- **M4**：NFO / 海报 / STRM 生成与多端点写入；`resolver` 策略签发 HMAC/Fernet
+  播放 token（`GET /api/stream/{token}` 302 到当前播放地址，`direct` 在应用时解析）；
+  应用完成后按库映射定向或全库刷新 Emby（API Key 加密存储，失败只告警）。
+- **未实现**：自动应用阈值（M5）、定时任务（M6）。
 
 ## 快速开始
 
@@ -61,7 +64,9 @@ uv run mediaspider undo --changeset cs_xxx
 
 单条目扫描可通过 API：`POST /api/items/{id}/scan`。
 计划 / 应用 / 撤销 API：`POST /api/changesets`、`POST /api/changesets/{id}/apply`、
-`POST /api/changesets/{id}/undo`；模板设置：`GET /api/settings`、`PUT /api/settings/templates`。
+`POST /api/changesets/{id}/undo`；模板设置：`GET /api/settings`、`PUT /api/settings/templates`；
+Emby 设置：`PUT /api/settings/emby`（API Key 加密，空串不修改、null 清除）；
+STRM 播放重定向：`GET /api/stream/{token}`（签名过期返回 410）。
 
 ## 测试与静态检查
 
@@ -77,7 +82,7 @@ uv run pytest
 - 解析黄金语料：`tests/golden/filenames/*.yml`；
 - Provider / OpenList 契约（respx）：`tests/contracts/`；
 - 真实 OpenList smoke：`tests/live/`（需 `MEDIASPIDER_LIVE_OPENLIST_URL/TOKEN`）；
-- 扫描 / 对账 / 落库 / Runner / 计划 / 执行 / 撤销 / OpenList 流程 / CLI / M1a–M3 验收：`tests/integration/`；
+- 扫描 / 对账 / 落库 / Runner / 计划 / 执行 / 撤销 / OpenList 流程 / CLI / M1a–M4 验收：`tests/integration/`；
 - API 与 OpenAPI 快照：`tests/api/`、`tests/contracts/openapi.json`。
 
 新增解析规则必须补黄金语料；新增 API 必须更新 OpenAPI 快照。

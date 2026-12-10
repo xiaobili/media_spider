@@ -26,9 +26,9 @@
 
 ## Phase 4: 验收与收尾
 
-- [ ] Task 6: M4 验收、文档、Docker 与全量验证
+- [x] Task 6: M4 验收、文档、Docker 与全量验证
   - Verify: `uv run pytest tests/integration/test_m4_acceptance.py`；ruff/mypy/pytest
 
 ### Checkpoint: M4
-- [ ] 设计文档 8.7 / 8.8 / 7.3–7.5 验收有自动化证据
-- [ ] 工作区可提交
+- [x] 设计文档 8.7 / 8.8 / 7.3–7.5 验收有自动化证据
+- [x] 工作区可提交
