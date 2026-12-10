@@ -1860,6 +1860,9 @@
           "scan_options": {
             "$ref": "#/components/schemas/ScanOptionsDTO"
           },
+          "schedule": {
+            "$ref": "#/components/schemas/LibraryScheduleDTO"
+          },
           "strm_options": {
             "$ref": "#/components/schemas/StrmOptionsDTO"
           },
@@ -1952,6 +1955,9 @@
           "scan_options": {
             "$ref": "#/components/schemas/ScanOptionsDTO"
           },
+          "schedule": {
+            "$ref": "#/components/schemas/LibraryScheduleDTO"
+          },
           "stats": {
             "$ref": "#/components/schemas/LibraryStatsDTO"
           },
@@ -2014,6 +2020,45 @@
           }
         },
         "title": "LibraryRunCreateDTO",
+        "type": "object"
+      },
+      "LibraryScheduleDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cron"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "default": 60,
+            "maximum": 10080.0,
+            "minimum": 1.0,
+            "title": "Interval Minutes",
+            "type": "integer"
+          },
+          "mode": {
+            "default": "interval",
+            "enum": [
+              "interval",
+              "cron"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "title": "LibraryScheduleDTO",
         "type": "object"
       },
       "LibraryStatsDTO": {
@@ -2211,6 +2256,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ScanOptionsDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LibraryScheduleDTO"
               },
               {
                 "type": "null"

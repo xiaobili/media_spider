@@ -2,6 +2,7 @@
 
 from typing import Any, Generic, Literal, TypeVar
 
+from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -220,6 +221,26 @@ class LibraryStatsDTO(BaseModel):
     last_run_status: str | None
 
 
+class LibraryScheduleDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    mode: Literal["interval", "cron"] = "interval"
+    interval_minutes: int = Field(default=60, ge=1, le=10080)
+    cron: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_cron(self) -> "LibraryScheduleDTO":
+        if self.mode == "cron":
+            if not self.cron:
+                raise ValueError("cron is required when mode=cron")
+            try:
+                CronTrigger.from_crontab(self.cron)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid cron expression") from exc
+        return self
+
+
 class LibraryDTO(BaseModel):
     id: str
     name: str
@@ -234,6 +255,7 @@ class LibraryDTO(BaseModel):
     write_concurrency: int
     scan_options: ScanOptionsDTO
     strm_options: StrmOptionsDTO
+    schedule: LibraryScheduleDTO = Field(default_factory=LibraryScheduleDTO)
     enabled: bool
     stats: LibraryStatsDTO
     created_at: str
@@ -255,6 +277,7 @@ class LibraryCreateDTO(BaseModel):
     write_concurrency: int = Field(default=4, ge=1, le=16)
     scan_options: ScanOptionsDTO = Field(default_factory=ScanOptionsDTO)
     strm_options: StrmOptionsDTO = Field(default_factory=StrmOptionsDTO)
+    schedule: LibraryScheduleDTO = Field(default_factory=LibraryScheduleDTO)
     enabled: bool = True
 
     @field_validator("root_path")
@@ -282,6 +305,7 @@ class LibraryUpdateDTO(BaseModel):
     write_concurrency: int | None = Field(default=None, ge=1, le=16)
     scan_options: ScanOptionsDTO | None = None
     strm_options: StrmOptionsDTO | None = None
+    schedule: LibraryScheduleDTO | None = None
     enabled: bool | None = None
 
     @field_validator("root_path")

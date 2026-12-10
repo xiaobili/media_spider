@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "aiosqlite>=0.20",
     "alembic>=1.14",
+    "apscheduler>=3.10,<4",
     "argon2-cffi>=23.1",
     "cryptography>=43.0",
     "fastapi>=0.115",
@@ -82,4 +83,8 @@ exclude = ["app/db/migrations/versions/", "app/db/migrations/env.py"]
 
 [[tool.mypy.overrides]]
 module = ["guessit.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "apscheduler.*"
 ignore_missing_imports = true

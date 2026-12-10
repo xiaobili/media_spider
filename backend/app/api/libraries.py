@@ -17,6 +17,7 @@ from app.api.schemas import (
     LibraryCreateDTO,
     LibraryDTO,
     LibraryRunCreateDTO,
+    LibraryScheduleDTO,
     LibraryStatsDTO,
     LibraryTestDTO,
     LibraryUpdateDTO,
@@ -44,6 +45,10 @@ def library_to_dto(library: Library, stats: LibraryStats) -> LibraryDTO:
         strm_options = StrmOptionsDTO.model_validate(library.strm_options_json or {})
     except PydanticValidationError:
         strm_options = StrmOptionsDTO()
+    try:
+        schedule = LibraryScheduleDTO.model_validate(library.schedule_json or {})
+    except PydanticValidationError:
+        schedule = LibraryScheduleDTO()
 
     return LibraryDTO(
         id=library.id,
@@ -59,6 +64,7 @@ def library_to_dto(library: Library, stats: LibraryStats) -> LibraryDTO:
         write_concurrency=library.write_concurrency,
         scan_options=scan_options,
         strm_options=strm_options,
+        schedule=schedule,
         enabled=library.enabled,
         stats=LibraryStatsDTO(
             item_count=stats.item_count,
@@ -138,6 +144,7 @@ async def create_library(
         write_concurrency=payload.write_concurrency,
         scan_options_json=payload.scan_options.model_dump(),
         strm_options_json=payload.strm_options.model_dump(),
+        schedule_json=payload.schedule.model_dump(),
         enabled=payload.enabled,
     )
     db.add(library)
@@ -188,6 +195,8 @@ async def update_library(
         library.scan_options_json = payload.scan_options.model_dump()
     if "strm_options" in fields and payload.strm_options is not None:
         library.strm_options_json = payload.strm_options.model_dump()
+    if "schedule" in fields and payload.schedule is not None:
+        library.schedule_json = payload.schedule.model_dump()
     if "enabled" in fields and payload.enabled is not None:
         library.enabled = payload.enabled
 

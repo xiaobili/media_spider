@@ -69,3 +69,23 @@ def test_downgrade_removes_application_tables(tmp_path: Path) -> None:
     engine.dispose()
 
     assert tables == {"alembic_version"}
+
+
+def test_upgrade_adds_schedule_json_to_existing_libraries_table(tmp_path: Path) -> None:
+    url = _sync_url(tmp_path)
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.execute(
+            text("CREATE TABLE libraries (id TEXT PRIMARY KEY, name TEXT NOT NULL)")
+        )
+    engine.dispose()
+
+    upgrade_to_head(url)
+
+    engine = create_engine(url)
+    with engine.connect() as connection:
+        columns = {
+            column["name"] for column in inspect(connection).get_columns("libraries")
+        }
+    engine.dispose()
+    assert "schedule_json" in columns

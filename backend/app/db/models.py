@@ -129,6 +129,7 @@ class Library(Base):
     write_concurrency: Mapped[int] = mapped_column(Integer, default=4)
     scan_options_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     strm_options_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    schedule_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[str] = mapped_column(Text, default=utc_now_iso)
     updated_at: Mapped[str] = mapped_column(Text, default=utc_now_iso, onupdate=utc_now_iso)
