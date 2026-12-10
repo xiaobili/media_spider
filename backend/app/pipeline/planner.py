@@ -22,6 +22,7 @@ from app.domain.naming import (
 from app.pipeline import nfo as nfo_gen
 from app.pipeline import strm as strm_gen
 from app.pipeline.parser import parse_file, season_dir_index
+from app.services import playback_service
 
 EXCLUDED_STATUSES = {"missing", "ignored", "rejected"}
 TOP_KINDS = {ItemKind.MOVIE.value, ItemKind.TV.value}
@@ -143,6 +144,7 @@ class Planner:
         content: str | None = None,
         source_url: str | None = None,
         url_strategy: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build a payload for a generated metadata op (NFO/poster/STRM).
 
@@ -158,6 +160,8 @@ class Planner:
             payload["source_url"] = source_url
         if url_strategy is not None:
             payload["url_strategy"] = url_strategy
+        if extra:
+            payload.update(extra)
         return payload
 
     def _strm_options(self) -> dict[str, Any]:
@@ -387,6 +391,7 @@ class Planner:
             source_url: str | None = None,
             targets: Sequence[dict[str, Any]],
             url_strategy: str | None = None,
+            extra: dict[str, Any] | None = None,
         ) -> None:
             for target in targets:
                 if target != source_context:
@@ -407,6 +412,7 @@ class Planner:
                             content=content,
                             source_url=source_url,
                             url_strategy=url_strategy,
+                            extra=extra,
                         ),
                         reason=reason,
                     )
@@ -515,19 +521,27 @@ class Planner:
                     content=content,
                     targets=strm_targets,
                     url_strategy=url_strategy,
+                    extra={
+                        "playback_endpoint_id": self.endpoint.id,
+                        "playback_path": self._adapter_path(target_video),
+                        **({"content_template": template} if template is not None else {}),
+                    },
                 )
 
         return operations, foreign_dirs
 
     def _playback_reference(self, target_video: str, url_strategy: str) -> str:
-        """Logical playback reference baked into STRM content at plan time.
+        """Playback reference baked into STRM content at plan time.
 
-        For ``resolver`` the real token is minted at apply time (Task 4); here
-        we write a stable logical reference ``/api/stream/{endpoint}/{path}``.
-        For ``direct`` the URL cannot be resolved at plan time, so we emit the
-        same logical reference and mark ``url_strategy=direct`` in the payload
-        for the executor to resolve.
+        For ``resolver`` the STRM holds ``/api/stream/{token}`` where the token
+        names the endpoint-relative target path; the executor renders the real
+        URL at apply time for ``direct`` (the provider URL is not stable).
         """
+        if url_strategy == "resolver":
+            token = playback_service.create_token(
+                self.endpoint.id, self._adapter_path(target_video)
+            )
+            return f"/api/stream/{token}"
         logical_path = normalize_logical_path(target_video).lstrip("/")
         return f"/api/stream/{self.endpoint.id}/{logical_path}"
 

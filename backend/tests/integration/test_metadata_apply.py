@@ -481,3 +481,61 @@ async def test_upload_with_local_path_still_works(
     async with database.session_factory() as db:
         operations = await get_operations(db, changeset_id)
     assert operations[0].status == "applied"
+
+
+async def test_direct_strm_resolves_playback_url_at_apply(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``direct`` STRM ops swap the planned placeholder for the live URL."""
+    media = tmp_path / "media"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        source = target_context(library.endpoint_id, library.root_path)
+        endpoint_id = library.endpoint_id
+
+    resolved: list[tuple[str, str]] = []
+
+    async def fake_resolve(_db: object, resolved_endpoint: str, path: str) -> str:
+        resolved.append((resolved_endpoint, path))
+        return "http://openlist.local/d/Movies/A.mkv?sign=xyz"
+
+    monkeypatch.setattr(
+        "app.pipeline.executor.playback_service.resolve_playback_url", fake_resolve
+    )
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "strm",
+                "target_path": "/泥面人 (2026)/泥面人 (2026).strm",
+                "payload": {
+                    "source": source,
+                    "target": source,
+                    "content": "/api/stream/ep_placeholder/old",
+                    "url_strategy": "direct",
+                    "playback_endpoint_id": endpoint_id,
+                    "playback_path": "/Movies/泥面人 (2026)/泥面人 (2026).mkv",
+                    "reason": "生成 STRM",
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    written = media / "Movies" / "泥面人 (2026)" / "泥面人 (2026).strm"
+    assert written.read_text(encoding="utf-8") == (
+        "http://openlist.local/d/Movies/A.mkv?sign=xyz\n"
+    )
+    assert resolved == [
+        (endpoint_id, "/Movies/泥面人 (2026)/泥面人 (2026).mkv")
+    ]
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    assert operations[0].status == "applied"

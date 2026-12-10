@@ -64,6 +64,8 @@ class MediaEndpoint(Protocol):
 
     async def hash_file(self, path: str) -> str | None: ...
 
+    async def playback_url(self, path: str) -> str | None: ...
+
 
 def build_endpoint_path(endpoint_root: str, library_root: str, logical_path: str) -> str:
     """Compose the adapter-facing path from endpoint, library and logical roots."""

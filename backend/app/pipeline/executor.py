@@ -23,7 +23,9 @@ from app.core.time import utc_now_iso
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
 from app.domain.enums import ItemKind, OpKind, OpStatus
+from app.pipeline import strm as strm_gen
 from app.pipeline.parser import season_dir_index
+from app.services import playback_service
 from app.services.backup_service import BackupStore
 from app.services.endpoint_service import build_adapter
 
@@ -438,6 +440,19 @@ class ChangesetExecutor:
                 async with endpoint_semaphore:
                     await self._apply_one(operation.id)
 
+    async def _direct_strm_content(self, payload: dict[str, Any]) -> str:
+        """Resolve the provider URL for a ``direct`` STRM op at apply time."""
+        endpoint_id = payload.get("playback_endpoint_id")
+        path = payload.get("playback_path")
+        if not isinstance(endpoint_id, str) or not isinstance(path, str):
+            raise ExecutionError("direct STRM 缺少播放信息")
+        async with self.database.session_factory() as db:
+            url = await playback_service.resolve_playback_url(db, endpoint_id, path)
+        template = payload.get("content_template")
+        return strm_gen.render_strm_content(
+            url, template if isinstance(template, str) else None
+        )
+
     async def _apply_one(self, operation_id: str) -> None:
         operation = await self._get_operation(operation_id)
         if operation is None or operation.status not in (
@@ -528,6 +543,8 @@ class ChangesetExecutor:
             content = payload.get("content")
             if not isinstance(content, str):
                 raise ExecutionError("write_text 缺少 content")
+            if payload.get("url_strategy") == "direct":
+                content = await self._direct_strm_content(payload)
             existing = await adapter.stat(target)
             if existing is not None:
                 current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)

@@ -22,6 +22,7 @@ from app.api.libraries import router as libraries_router
 from app.api.runs import router as runs_router
 from app.api.schemas import ApiErrorDTO
 from app.api.settings import router as settings_router
+from app.api.stream import router as stream_router
 from app.core.config import Settings
 from app.core.crypto import load_or_create_secret_key
 from app.core.errors import AppError, ErrorCode
@@ -205,6 +206,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(items_router)
     app.include_router(settings_router)
     app.include_router(changesets_router)
+    app.include_router(stream_router)
     return app
 
 

@@ -207,3 +207,6 @@ class LocalEndpoint:
 
     async def hash_file(self, path: str) -> str | None:
         return await asyncio.to_thread(self._hash_file_sync, path)
+
+    async def playback_url(self, path: str) -> str | None:
+        return None

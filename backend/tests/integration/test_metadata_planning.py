@@ -7,11 +7,20 @@ import pytest
 from app.adapters.base import EndpointCapabilities
 from app.adapters.local import LocalEndpoint
 from app.api.schemas import StrmOptionsDTO
+from app.core.secrets import set_secret_key
 from app.db.models import Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
 from app.domain.enums import MediaType
 from app.domain.naming import DEFAULT_TEMPLATES
 from app.pipeline.planner import OperationDraft, PlanDraft, Planner
+from app.services import playback_service
+
+
+@pytest.fixture(autouse=True)
+def _secret() -> None:
+    set_secret_key("metadata-planning-secret")
+    yield
+    set_secret_key(None)
 
 
 @pytest.fixture
@@ -458,6 +467,11 @@ async def test_strm_targets_generate_strm_write_text(
     assert strm.payload["target"]["endpoint_id"] == "ep_strm"
     assert strm.payload["target"]["root_path"] == "/STRM/Movies"
     assert strm.payload["content"].endswith("\n")
+    reference = strm.payload["content"].strip()
+    assert reference.startswith("/api/stream/")
+    claims = playback_service.verify_token(reference.removeprefix("/api/stream/"))
+    assert claims.endpoint_id == endpoint_id
+    assert claims.logical_path == "/Movies/A (2020)/A (2020).mkv"
 
 
 async def test_strm_direct_strategy_marks_payload(

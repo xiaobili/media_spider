@@ -30,6 +30,8 @@ class ErrorCode(StrEnum):
     CONSISTENCY_TIMEOUT = "CONSISTENCY_TIMEOUT"
     SECRET_KEY_MISSING = "SECRET_KEY_MISSING"
     RATE_LIMITED = "RATE_LIMITED"
+    PLAYBACK_TOKEN_INVALID = "PLAYBACK_TOKEN_INVALID"
+    PLAYBACK_TOKEN_EXPIRED = "PLAYBACK_TOKEN_EXPIRED"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -64,6 +66,8 @@ ERROR_SPECS: Final[dict[ErrorCode, ErrorSpec]] = {
     ErrorCode.CONSISTENCY_TIMEOUT: ErrorSpec(504, True),
     ErrorCode.SECRET_KEY_MISSING: ErrorSpec(500, False),
     ErrorCode.RATE_LIMITED: ErrorSpec(429, True),
+    ErrorCode.PLAYBACK_TOKEN_INVALID: ErrorSpec(400, False),
+    ErrorCode.PLAYBACK_TOKEN_EXPIRED: ErrorSpec(410, False),
     ErrorCode.INTERNAL_ERROR: ErrorSpec(500, False),
 }
 
@@ -92,6 +96,8 @@ DEFAULT_MESSAGES: Final[dict[ErrorCode, str]] = {
     ErrorCode.CONSISTENCY_TIMEOUT: "云盘最终一致性超时",
     ErrorCode.SECRET_KEY_MISSING: "密钥未配置",
     ErrorCode.RATE_LIMITED: "请求过于频繁",
+    ErrorCode.PLAYBACK_TOKEN_INVALID: "播放链接无效",
+    ErrorCode.PLAYBACK_TOKEN_EXPIRED: "播放链接已过期",
     ErrorCode.INTERNAL_ERROR: "内部错误",
 }
 

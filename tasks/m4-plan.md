@@ -32,25 +32,25 @@ Source spec: `docs/backend-design.md` §8.7、§8.8、§7.1–7.5、附录 A.2/A
 
 ### Phase 1: 生成器
 
-- [ ] Task 1: NFO 与 STRM 生成器
+- [x] Task 1: NFO 与 STRM 生成器
   - Verify: `cd backend && uv run pytest tests/unit/test_nfo.py tests/unit/test_strm.py`
   - Deps: None
 
 ### Phase 2: 计划与执行
 
-- [ ] Task 2: 计划器生成元数据操作
+- [x] Task 2: 计划器生成元数据操作
   - Verify: `uv run pytest tests/integration/test_metadata_planning.py`
   - Deps: 1
-- [ ] Task 3: 执行器多端点与图片下载
+- [x] Task 3: 执行器多端点与图片下载
   - Verify: `uv run pytest tests/integration/test_metadata_apply.py`
   - Deps: 2
 
 #### Checkpoint: 元数据
-- [ ] 生成、计划、应用、撤销元数据操作全绿
+- [x] 生成、计划、应用、撤销元数据操作全绿
 
 ### Phase 3: 播放与 Emby
 
-- [ ] Task 4: 播放 token 与 /api/stream
+- [x] Task 4: 播放 token 与 /api/stream
   - Verify: `uv run pytest tests/api/test_stream.py tests/unit/test_playback.py`
   - Deps: 1
 - [ ] Task 5: Emby 刷新与设置

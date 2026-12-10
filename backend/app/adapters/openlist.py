@@ -400,6 +400,17 @@ class OpenListEndpoint:
             "OpenList 下载认证失败", code=ErrorCode.ENDPOINT_AUTH_FAILED
         )
 
+    async def playback_url(self, path: str) -> str | None:
+        """Resolve the current download URL for a file, or None if unavailable."""
+        normalized = self._path(path)
+        data = await self._get_data(normalized)
+        if data is None:
+            return None
+        raw_url = data.get("raw_url")
+        if not isinstance(raw_url, str) or not raw_url:
+            return None
+        return raw_url if raw_url.startswith("http") else self.base_url + raw_url
+
     # ------------------------------------------------------------------ write
 
     async def mkdir(self, path: str) -> None:
