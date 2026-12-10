@@ -7,23 +7,28 @@ semaphores; operations inside one item keep their planned order.
 
 import asyncio
 import hashlib
+import os
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 
-from app.adapters.base import MediaEndpoint, build_endpoint_path
+from app.adapters.base import MediaEndpoint, build_endpoint_path, close_adapter
 from app.core.time import utc_now_iso
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
 from app.domain.enums import ItemKind, OpKind, OpStatus
 from app.pipeline.parser import season_dir_index
 from app.services.backup_service import BackupStore
+from app.services.endpoint_service import build_adapter
 
 BACKUP_LIMIT_BYTES = 20 * 1024 * 1024
+DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 KIND_ORDER = {
     OpKind.MKDIR.value: 0,
     OpKind.RENAME.value: 1,
@@ -93,11 +98,119 @@ class ChangesetExecutor:
         self.adapter = adapter
         self.backup_store = backup_store
         self.coordinator = coordinator
+        self._target_adapters: dict[str, MediaEndpoint] = {}
+        self._target_adapters_lock = asyncio.Lock()
 
     def _adapter_path(self, logical_path: str) -> str:
         return build_endpoint_path(
             self.endpoint.root_path, self.library.root_path, logical_path
         )
+
+    async def _resolve_target(
+        self, target: Any, logical_path: str
+    ) -> tuple[MediaEndpoint, str]:
+        """Resolve a payload/inverse ``target`` into an adapter + adapter path.
+
+        Absent target (or one pointing at the library endpoint) keeps the
+        existing behavior: the library adapter and ``self._adapter_path``.
+        A foreign ``{endpoint_id, root_path}`` builds (and caches) an adapter
+        for that endpoint and composes the path from the target root.
+        """
+        context = target if isinstance(target, dict) else None
+        endpoint_id = context.get("endpoint_id") if context else None
+        root_path = context.get("root_path") if context else None
+        if (
+            not isinstance(endpoint_id, str)
+            or not isinstance(root_path, str)
+            or endpoint_id == self.endpoint.id
+        ):
+            return self.adapter, self._adapter_path(logical_path)
+        adapter = await self._target_adapter(endpoint_id)
+        return adapter, build_endpoint_path(root_path, "/", logical_path)
+
+    async def _target_adapter(self, endpoint_id: str) -> MediaEndpoint:
+        adapter = self._target_adapters.get(endpoint_id)
+        if adapter is not None:
+            return adapter
+        async with self._target_adapters_lock:
+            adapter = self._target_adapters.get(endpoint_id)
+            if adapter is not None:
+                return adapter
+            async with self.database.session_factory() as db:
+                endpoint = await db.get(Endpoint, endpoint_id)
+            if endpoint is None:
+                raise ExecutionError(f"目标端点不存在: {endpoint_id}")
+            if not endpoint.enabled:
+                raise ExecutionError(f"目标端点已禁用: {endpoint_id}")
+            adapter = build_adapter(endpoint)
+            self._target_adapters[endpoint_id] = adapter
+            return adapter
+
+    async def _close_target_adapters(self) -> None:
+        adapters = list(self._target_adapters.values())
+        self._target_adapters.clear()
+        for adapter in adapters:
+            await close_adapter(adapter)
+
+    @staticmethod
+    def _with_target(
+        inverse: dict[str, Any], target_context: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        if target_context is not None:
+            inverse["target"] = target_context
+        return inverse
+
+    def _rmdir_inverse(
+        self, path: str, target_context: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        return self._with_target({"kind": "rmdir", "path": path}, target_context)
+
+    def _delete_inverse(
+        self,
+        path: str,
+        target_context: dict[str, Any] | None,
+        *,
+        size: int,
+        sha256: str | None = None,
+    ) -> dict[str, Any]:
+        inverse: dict[str, Any] = {"kind": "delete", "path": path, "size": size}
+        if sha256 is not None:
+            inverse["sha256"] = sha256
+        return self._with_target(inverse, target_context)
+
+    def _restore_backup_inverse(
+        self, backup_id: str, path: str, target_context: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        return self._with_target(
+            {"kind": "restore_backup", "backup_id": backup_id, "path": path},
+            target_context,
+        )
+
+    async def _download_image(self, source_url: str) -> tuple[Path, int]:
+        """Download a poster image to a temp file; raise ExecutionError on failure."""
+        descriptor, name = tempfile.mkstemp(prefix=".mediaspider-poster-", suffix=".img")
+        temp_path = Path(name)
+        size = 0
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                async with (
+                    httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client,
+                    client.stream("GET", source_url) as response,
+                ):
+                    if response.status_code != 200:
+                        raise ExecutionError(f"海报下载失败: HTTP {response.status_code}")
+                    content_type = response.headers.get("content-type", "")
+                    if not content_type.lower().startswith("image/"):
+                        raise ExecutionError(f"海报不是图片: {content_type or '未知类型'}")
+                    async for chunk in response.aiter_bytes(1024 * 1024):
+                        size += len(chunk)
+                        if size > DOWNLOAD_LIMIT_BYTES:
+                            raise ExecutionError("海报超过 20MB 上限")
+                        handle.write(chunk)
+        except BaseException:
+            await asyncio.to_thread(temp_path.unlink, missing_ok=True)
+            raise
+        return temp_path, size
 
     async def apply(
         self, changeset_id: str, op_ids: Sequence[str] | None = None
@@ -120,13 +233,16 @@ class ChangesetExecutor:
         )
 
         groups = self._group_operations(operations, reverse=False)
-        await asyncio.gather(
-            *(
-                self._run_group(group, library_semaphore, endpoint_semaphore)
-                for group in groups
+        try:
+            await asyncio.gather(
+                *(
+                    self._run_group(group, library_semaphore, endpoint_semaphore)
+                    for group in groups
+                )
             )
-        )
-        await self._finalize_apply(changeset_id)
+            await self._finalize_apply(changeset_id)
+        finally:
+            await self._close_target_adapters()
 
     async def undo(
         self, changeset_id: str, op_ids: Sequence[str] | None = None
@@ -148,13 +264,16 @@ class ChangesetExecutor:
             self.endpoint.id, endpoint_cap
         )
         groups = self._group_operations(operations, reverse=True)
-        await asyncio.gather(
-            *(
-                self._run_undo_group(group, library_semaphore, endpoint_semaphore)
-                for group in groups
+        try:
+            await asyncio.gather(
+                *(
+                    self._run_undo_group(group, library_semaphore, endpoint_semaphore)
+                    for group in groups
+                )
             )
-        )
-        await self._finalize_undo(changeset_id)
+            await self._finalize_undo(changeset_id)
+        finally:
+            await self._close_target_adapters()
 
     async def _run_undo_group(
         self,
@@ -211,40 +330,50 @@ class ChangesetExecutor:
             path = inverse.get("path")
             if not isinstance(path, str):
                 raise ExecutionError("反向 mkdir 缺少路径")
-            adapter_path = self._adapter_path(path)
-            info = await self.adapter.stat(adapter_path)
+            adapter, adapter_path = await self._resolve_target(
+                inverse.get("target"), path
+            )
+            info = await adapter.stat(adapter_path)
             if info is None:
                 return
-            await self.adapter.rmdir(adapter_path)
+            await adapter.rmdir(adapter_path)
             return
         if kind == "delete":
             path = inverse.get("path")
             if not isinstance(path, str):
                 raise ExecutionError("反向写入缺少路径")
-            adapter_path = self._adapter_path(path)
-            info = await self.adapter.stat(adapter_path)
+            adapter, adapter_path = await self._resolve_target(
+                inverse.get("target"), path
+            )
+            info = await adapter.stat(adapter_path)
             if info is None:
                 return
             expected_hash = inverse.get("sha256")
             if isinstance(expected_hash, str):
-                current = await self.adapter.read_bytes(
+                current = await adapter.read_bytes(
                     adapter_path, BACKUP_LIMIT_BYTES
                 )
                 if hashlib.sha256(current).hexdigest() != expected_hash:
                     raise ExecutionError("文件已被外部修改，拒绝删除")
-            await self.adapter.delete(adapter_path)
+            await adapter.delete(adapter_path)
             return
         if kind == "restore_backup":
             backup_id = inverse.get("backup_id")
-            target_path = inverse.get("target")
+            target_path = inverse.get("path")
+            legacy_target = inverse.get("target")
+            if not isinstance(target_path, str) and isinstance(legacy_target, str):
+                target_path = legacy_target
             if not isinstance(backup_id, str) or not isinstance(target_path, str):
                 raise ExecutionError("恢复备份参数不完整")
             backup = await self.backup_store.get(backup_id)
             if backup is None:
                 raise ExecutionError("备份不存在")
-            await self.adapter.upload(
+            adapter, adapter_path = await self._resolve_target(
+                inverse.get("target"), target_path
+            )
+            await adapter.upload(
                 Path(backup.backup_path),
-                self._adapter_path(target_path),
+                adapter_path,
                 overwrite=True,
             )
             return
@@ -332,20 +461,25 @@ class ChangesetExecutor:
 
     async def _execute_apply(self, operation: ChangeOp) -> ApplyResult:
         payload = operation.payload_json or {}
-        capabilities = await self.adapter.capabilities(refresh=False)
         target_path = operation.target_path
         if target_path is None:
             raise ExecutionError("缺少目标路径")
-        target = self._adapter_path(target_path)
+        adapter, target = await self._resolve_target(payload.get("target"), target_path)
+        capabilities = await adapter.capabilities(refresh=False)
+        target_context = payload.get("target") if isinstance(payload.get("target"), dict) else None
 
         if operation.kind == OpKind.MKDIR.value:
             if not capabilities.mkdir:
                 raise ExecutionError("端点不支持 mkdir")
-            info = await self.adapter.stat(target)
+            info = await adapter.stat(target)
             if info is not None:
-                return ApplyResult(inverse={"kind": "rmdir", "path": target_path})
-            await self.adapter.mkdir(target)
-            return ApplyResult(inverse={"kind": "rmdir", "path": target_path})
+                return ApplyResult(
+                    inverse=self._rmdir_inverse(target_path, target_context)
+                )
+            await adapter.mkdir(target)
+            return ApplyResult(
+                inverse=self._rmdir_inverse(target_path, target_context)
+            )
 
         if operation.kind in (OpKind.RENAME.value, OpKind.MOVE.value):
             if operation.source_path is None:
@@ -359,7 +493,7 @@ class ChangesetExecutor:
             if not required:
                 raise ExecutionError(f"端点不支持 {operation.kind}")
             source_info = await self.adapter.stat(source)
-            target_info = await self.adapter.stat(target)
+            target_info = await adapter.stat(target)
             inverse = {
                 "kind": "move",
                 "source": target_path,
@@ -383,9 +517,9 @@ class ChangesetExecutor:
             ):
                 raise ExecutionError("源文件修改时间已变化")
             if operation.kind == OpKind.MOVE.value:
-                await self.adapter.move(source, target)
+                await adapter.move(source, target)
             else:
-                await self.adapter.rename(source, target)
+                await adapter.rename(source, target)
             return ApplyResult(inverse=inverse)
 
         if operation.kind == OpKind.WRITE_TEXT.value:
@@ -394,9 +528,9 @@ class ChangesetExecutor:
             content = payload.get("content")
             if not isinstance(content, str):
                 raise ExecutionError("write_text 缺少 content")
-            existing = await self.adapter.stat(target)
+            existing = await adapter.stat(target)
             if existing is not None:
-                current = await self.adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
+                current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
                 if current == content.encode("utf-8"):
                     return ApplyResult(inverse={"kind": "none"})
                 backup = await self.backup_store.create(
@@ -404,59 +538,61 @@ class ChangesetExecutor:
                     original_path=target_path,
                     data=current,
                 )
-                await self.adapter.write_text(target, content, overwrite=True)
+                await adapter.write_text(target, content, overwrite=True)
                 return ApplyResult(
-                    inverse={
-                        "kind": "restore_backup",
-                        "backup_id": backup.id,
-                        "target": target_path,
-                    }
+                    inverse=self._restore_backup_inverse(
+                        backup.id, target_path, target_context
+                    )
                 )
-            await self.adapter.write_text(target, content)
+            await adapter.write_text(target, content)
             encoded = content.encode("utf-8")
             return ApplyResult(
-                inverse={
-                    "kind": "delete",
-                    "path": target_path,
-                    "size": len(encoded),
-                    "sha256": hashlib.sha256(encoded).hexdigest(),
-                }
+                inverse=self._delete_inverse(
+                    target_path,
+                    target_context,
+                    size=len(encoded),
+                    sha256=hashlib.sha256(encoded).hexdigest(),
+                )
             )
 
         if operation.kind == OpKind.UPLOAD.value:
             if not capabilities.upload:
                 raise ExecutionError("端点不支持 upload")
+            source_url = payload.get("source_url")
             local_path = payload.get("local_path")
-            if not isinstance(local_path, str):
-                raise ExecutionError("upload 缺少 local_path")
-            source_file = Path(local_path)
-            source_size = (await asyncio.to_thread(source_file.stat)).st_size
-            existing = await self.adapter.stat(target)
-            if existing is not None and existing.size == source_size:
-                return ApplyResult(inverse={"kind": "none"})
-            if existing is not None:
-                current = await self.adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
-                backup = await self.backup_store.create(
-                    op_id=operation.id,
-                    original_path=target_path,
-                    data=current,
-                )
-                await self.adapter.upload(source_file, target, overwrite=True)
+            if isinstance(source_url, str):
+                source_file, source_size = await self._download_image(source_url)
+            elif isinstance(local_path, str):
+                source_file = Path(local_path)
+                source_size = (await asyncio.to_thread(source_file.stat)).st_size
+            else:
+                raise ExecutionError("upload 缺少 source_url 或 local_path")
+            try:
+                existing = await adapter.stat(target)
+                if existing is not None and existing.size == source_size:
+                    return ApplyResult(inverse={"kind": "none"})
+                if existing is not None:
+                    current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
+                    backup = await self.backup_store.create(
+                        op_id=operation.id,
+                        original_path=target_path,
+                        data=current,
+                    )
+                    await adapter.upload(source_file, target, overwrite=True)
+                    return ApplyResult(
+                        inverse=self._restore_backup_inverse(
+                            backup.id, target_path, target_context
+                        )
+                    )
+                await adapter.upload(source_file, target)
                 return ApplyResult(
-                    inverse={
-                        "kind": "restore_backup",
-                        "backup_id": backup.id,
-                        "target": target_path,
-                    }
+                    inverse=self._delete_inverse(
+                        target_path, target_context, size=source_size
+                    )
                 )
-            await self.adapter.upload(source_file, target)
-            return ApplyResult(
-                inverse={
-                    "kind": "delete",
-                    "path": target_path,
-                    "size": source_size,
-                }
-            )
+            finally:
+                if isinstance(source_url, str):
+                    await asyncio.to_thread(source_file.unlink, missing_ok=True)
 
         raise ExecutionError(f"不支持的操作类型: {operation.kind}")
 
