@@ -395,6 +395,13 @@
             "title": "Id",
             "type": "string"
           },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ItemSummaryDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
           "library_id": {
             "title": "Library Id",
             "type": "string"
@@ -1187,6 +1194,17 @@
             "title": "Display Path",
             "type": "string"
           },
+          "episode_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Count"
+          },
           "episode_end": {
             "anyOf": [
               {
@@ -1216,6 +1234,13 @@
             "title": "Files",
             "type": "array"
           },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Genres",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1234,6 +1259,17 @@
             "title": "Library Id",
             "type": "string"
           },
+          "matched_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Title"
+          },
           "metadata": {
             "anyOf": [
               {
@@ -1243,6 +1279,17 @@
                 "type": "null"
               }
             ]
+          },
+          "original_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Title"
           },
           "parent_id": {
             "anyOf": [
@@ -1254,6 +1301,17 @@
               }
             ],
             "title": "Parent Id"
+          },
+          "poster_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Url"
           },
           "provider": {
             "anyOf": [
@@ -1281,6 +1339,28 @@
             ],
             "title": "Provider Id"
           },
+          "rating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rating"
+          },
+          "runtime_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Minutes"
+          },
           "season": {
             "anyOf": [
               {
@@ -1291,6 +1371,17 @@
               }
             ],
             "title": "Season"
+          },
+          "season_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season Count"
           },
           "source_path": {
             "title": "Source Path",
@@ -1448,6 +1539,50 @@
           "missing_since"
         ],
         "title": "ItemFileDTO",
+        "type": "object"
+      },
+      "ItemHistoryDTO": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/ItemHistoryEntryDTO"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ItemSummaryDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "entries"
+        ],
+        "title": "ItemHistoryDTO",
+        "type": "object"
+      },
+      "ItemHistoryEntryDTO": {
+        "properties": {
+          "changeset": {
+            "$ref": "#/components/schemas/ChangeSetSummaryDTO"
+          },
+          "operations": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeOpDTO"
+            },
+            "title": "Operations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "changeset",
+          "operations"
+        ],
+        "title": "ItemHistoryEntryDTO",
         "type": "object"
       },
       "ItemMatchDTO": {
@@ -1609,6 +1744,21 @@
         "title": "ItemMetadataDTO",
         "type": "object"
       },
+      "ItemRenameDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "target_path": {
+            "minLength": 1,
+            "title": "Target Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_path"
+        ],
+        "title": "ItemRenameDTO",
+        "type": "object"
+      },
       "ItemSummaryDTO": {
         "properties": {
           "confidence": {
@@ -1625,6 +1775,17 @@
           "display_path": {
             "title": "Display Path",
             "type": "string"
+          },
+          "episode_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Episode Count"
           },
           "episode_end": {
             "anyOf": [
@@ -1648,6 +1809,13 @@
             ],
             "title": "Episode Start"
           },
+          "genres": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Genres",
+            "type": "array"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1666,6 +1834,28 @@
             "title": "Library Id",
             "type": "string"
           },
+          "matched_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matched Title"
+          },
+          "original_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Title"
+          },
           "parent_id": {
             "anyOf": [
               {
@@ -1676,6 +1866,17 @@
               }
             ],
             "title": "Parent Id"
+          },
+          "poster_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poster Url"
           },
           "provider": {
             "anyOf": [
@@ -1703,6 +1904,28 @@
             ],
             "title": "Provider Id"
           },
+          "rating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rating"
+          },
+          "runtime_minutes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runtime Minutes"
+          },
           "season": {
             "anyOf": [
               {
@@ -1713,6 +1936,17 @@
               }
             ],
             "title": "Season"
+          },
+          "season_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Season Count"
           },
           "source_path": {
             "title": "Source Path",
@@ -2690,6 +2924,80 @@
         "title": "ProviderConfigDTO",
         "type": "object"
       },
+      "ProviderConfigUpdateDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "access_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Token"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priority"
+          },
+          "provider": {
+            "enum": [
+              "tmdb",
+              "bangumi"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "ProviderConfigUpdateDTO",
+        "type": "object"
+      },
       "RunAcceptedDTO": {
         "properties": {
           "events_url": {
@@ -2698,6 +3006,14 @@
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "identify",
+              "rescrape"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "scan_mode": {
@@ -2734,6 +3050,7 @@
         },
         "required": [
           "id",
+          "kind",
           "status",
           "scan_mode",
           "scope_item_id",
@@ -2835,7 +3152,10 @@
             "type": "string"
           },
           "kind": {
-            "const": "identify",
+            "enum": [
+              "identify",
+              "rescrape"
+            ],
             "title": "Kind",
             "type": "string"
           },
@@ -3080,6 +3400,30 @@
           "emby"
         ],
         "title": "SettingsDTO",
+        "type": "object"
+      },
+      "SettingsTestDTO": {
+        "properties": {
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "SettingsTestDTO",
         "type": "object"
       },
       "SetupRequestDTO": {
@@ -4296,6 +4640,155 @@
         ]
       }
     },
+    "/api/items/{item_id}/apply": {
+      "post": {
+        "operationId": "apply_item_operations_api_items__item_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetAckDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply Item Operations",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/api/items/{item_id}/history": {
+      "get": {
+        "operationId": "get_item_history_api_items__item_id__history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemHistoryDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Item History",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/api/items/{item_id}/ignore": {
+      "post": {
+        "operationId": "ignore_item_api_items__item_id__ignore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Ignore Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
     "/api/items/{item_id}/match": {
       "post": {
         "operationId": "match_item_api_items__item_id__match_post",
@@ -4348,6 +4841,142 @@
         ]
       }
     },
+    "/api/items/{item_id}/rename": {
+      "post": {
+        "operationId": "rename_item_api_items__item_id__rename_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemRenameDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetAckDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rename Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/api/items/{item_id}/rescrape": {
+      "post": {
+        "operationId": "rescrape_item_api_items__item_id__rescrape_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunAcceptedDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rescrape Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/api/items/{item_id}/restore": {
+      "post": {
+        "operationId": "restore_item_api_items__item_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ItemDetailDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
     "/api/items/{item_id}/scan": {
       "post": {
         "operationId": "scan_item_api_items__item_id__scan_post",
@@ -4385,6 +5014,48 @@
           }
         },
         "summary": "Scan Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/api/items/{item_id}/undo": {
+      "post": {
+        "operationId": "undo_item_operations_api_items__item_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetAckDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undo Item Operations",
         "tags": [
           "items"
         ]
@@ -5090,6 +5761,27 @@
         ]
       }
     },
+    "/api/settings/emby/test": {
+      "post": {
+        "operationId": "test_emby_api_settings_emby_test_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsTestDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Test Emby",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/settings/notifications": {
       "put": {
         "operationId": "put_notifications_api_settings_notifications_put",
@@ -5126,6 +5818,68 @@
           }
         },
         "summary": "Put Notifications",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/notifications/test": {
+      "post": {
+        "operationId": "test_notifications_api_settings_notifications_test_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsTestDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Test Notifications",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/providers": {
+      "put": {
+        "operationId": "put_provider_api_settings_providers_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderConfigUpdateDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderConfigDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Provider",
         "tags": [
           "settings"
         ]

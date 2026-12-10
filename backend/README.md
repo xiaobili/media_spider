@@ -45,6 +45,20 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
 
 OpenAPI：`http://127.0.0.1:8080/docs`。
 
+## 前端（Vue 3 + Vite）
+
+```bash
+cd frontend
+npm install
+npm run dev        # http://127.0.0.1:5173，/api 代理到 :8080
+npm run build      # 产物在 frontend/dist
+```
+
+生产环境由 FastAPI 直接托管 `MEDIASPIDER_STATIC_DIR`（默认 `/app/static`）下的
+`index.html` 与 `assets/`；非 `/api/*` 的前端路由回退到 `index.html`。
+Docker 镜像会在多阶段构建中生成并复制 `frontend/dist`。
+
+
 ## CLI 流程（本地库）
 
 ```bash
@@ -79,9 +93,13 @@ uv run mediaspider undo --changeset cs_xxx
 `apply` / `undo` 执行并轮询到终态；部分失败时分别返回 `partially_applied`。
 
 单条目扫描可通过 API：`POST /api/items/{id}/scan`。
+条目便利操作：`POST /api/items/{id}/ignore|restore|rescrape|apply|undo|rename`，
+条目历史：`GET /api/items/{id}/history`；重命名与单条目应用 / 撤销仍写入变更单审计。
 计划 / 应用 / 撤销 API：`POST /api/changesets`、`POST /api/changesets/{id}/apply`、
 `POST /api/changesets/{id}/undo`；模板设置：`GET /api/settings`、`PUT /api/settings/templates`；
+Provider 设置：`PUT /api/settings/providers`；
 Emby 设置：`PUT /api/settings/emby`（API Key 加密，空串不修改、null 清除）；
+Emby / 通知测试：`POST /api/settings/emby/test`、`POST /api/settings/notifications/test`；
 Webhook 设置：`PUT /api/settings/notifications`；
 失败重试：`POST /api/runs/{id}/retry`、`POST /api/changesets/{id}/retry`；
 STRM 播放重定向：`GET /api/stream/{token}`（签名过期返回 410）。
