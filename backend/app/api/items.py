@@ -14,13 +14,15 @@ from app.api.deps import (
     require_csrf,
     require_user,
 )
-from app.api.mappers import run_accepted
+from app.api.mappers import change_op_to_dto, changeset_summary_to_dto, run_accepted
 from app.api.schemas import (
     CandidateDTO,
     ChangeSetAckDTO,
     FileRoleLiteral,
     ItemDetailDTO,
     ItemFileDTO,
+    ItemHistoryDTO,
+    ItemHistoryEntryDTO,
     ItemKindLiteral,
     ItemMatchDTO,
     ItemMetadataDTO,
@@ -442,6 +444,31 @@ async def rename_item(
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
     manager.start_apply(changeset.id, op_ids)
     return ChangeSetAckDTO(id=changeset.id, status="applying")
+
+
+@router.get("/{item_id}/history", response_model=ItemHistoryDTO)
+async def get_item_history(
+    item_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    context: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> ItemHistoryDTO:
+    item, related, entries, _total = await item_service.item_history(
+        db, item_id, page=page, page_size=page_size
+    )
+    library = await _get_library(db, item.library_id)
+    counts = await _counts_for_tops(db, related)
+    return ItemHistoryDTO(
+        items=[_summary(entry, library, counts) for entry in related],
+        entries=[
+            ItemHistoryEntryDTO(
+                changeset=changeset_summary_to_dto(changeset),
+                operations=[change_op_to_dto(operation) for operation in operations],
+            )
+            for changeset, operations in entries
+        ],
+    )
 
 
 @router.post("/{item_id}/scan", response_model=RunAcceptedDTO, status_code=202)

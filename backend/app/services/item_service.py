@@ -1,8 +1,9 @@
 """Item-level convenience actions: subtree traversal, ignore/restore, apply/undo, rename."""
 
+from collections import defaultdict
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import close_adapter
@@ -363,3 +364,83 @@ async def rename_item(
         created.append(row)
     await db.commit()
     return changeset, [row.id for row in created]
+
+
+async def collect_related_items(
+    db: AsyncSession, item_ids: Sequence[str]
+) -> list[MediaItem]:
+    """Return the referenced items plus all ancestors, deduplicated."""
+    wanted = {item_id for item_id in item_ids if item_id}
+    if not wanted:
+        return []
+    direct = list(
+        await db.scalars(select(MediaItem).where(MediaItem.id.in_(list(wanted))))
+    )
+    related: list[MediaItem] = []
+    seen: set[str] = set()
+    for item in direct:
+        current: MediaItem | None = item
+        while current is not None and current.id not in seen:
+            seen.add(current.id)
+            related.append(current)
+            if current.parent_id is None:
+                break
+            current = await db.get(MediaItem, current.parent_id)
+    return related
+
+
+async def item_history(
+    db: AsyncSession,
+    item_id: str,
+    *,
+    page: int,
+    page_size: int,
+) -> tuple[MediaItem, list[MediaItem], list[tuple[ChangeSet, list[ChangeOp]]], int]:
+    item = await db.get(MediaItem, item_id)
+    if item is None:
+        raise NotFoundError("条目不存在")
+    subtree_ids = [entry.id for entry in await collect_subtree(db, item_id)]
+
+    join = ChangeOp.changeset_id == ChangeSet.id
+    condition = ChangeOp.item_id.in_(subtree_ids)
+    total = await db.scalar(
+        select(func.count(func.distinct(ChangeSet.id)))
+        .select_from(ChangeSet)
+        .join(ChangeOp, join)
+        .where(condition)
+    )
+    changesets = list(
+        await db.scalars(
+            select(ChangeSet)
+            .join(ChangeOp, join)
+            .where(condition)
+            .distinct()
+            .order_by(ChangeSet.created_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    )
+    if not changesets:
+        return item, [], [], int(total or 0)
+
+    changeset_ids = [changeset.id for changeset in changesets]
+    operations = list(
+        await db.scalars(
+            select(ChangeOp)
+            .where(
+                ChangeOp.changeset_id.in_(changeset_ids),
+                ChangeOp.item_id.in_(subtree_ids),
+            )
+            .order_by(ChangeOp.created_at, ChangeOp.id)
+        )
+    )
+    grouped: dict[str, list[ChangeOp]] = defaultdict(list)
+    for operation in operations:
+        grouped[operation.changeset_id].append(operation)
+    entries = [
+        (changeset, grouped.get(changeset.id, [])) for changeset in changesets
+    ]
+    related = await collect_related_items(
+        db, [operation.item_id for operation in operations if operation.item_id]
+    )
+    return item, related, entries, int(total or 0)

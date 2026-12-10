@@ -352,3 +352,130 @@ def test_rename_requires_csrf(
 
     assert response.status_code == 403
     assert response.json()["code"] == "CSRF_INVALID"
+
+
+def _insert_history_changeset(
+    db_path: Any,
+    library_id: str,
+    *,
+    changeset_id: str,
+    created_at: str,
+    operations: list[tuple[str, str, str, str]],
+) -> None:
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, "
+            "created_at) VALUES (?, ?, 'planned', 'review_all', '{}', ?)",
+            (changeset_id, library_id, created_at),
+        )
+        for op_id, item_id, kind, target in operations:
+            connection.execute(
+                "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+                "source_path, target_path, payload_json, confidence, status, "
+                "created_at, updated_at) VALUES (?, ?, ?, ?, 'video', '/src.mkv', "
+                "?, '{}', 90, 'pending', ?, ?)",
+                (op_id, changeset_id, item_id, kind, target, created_at, created_at),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def test_item_history_groups_changesets_and_includes_ancestors(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="剧集",
+        status="planned",
+    )
+    season = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="season",
+        path="/Show/Season 01",
+        parent_id=show,
+        season=1,
+        status="planned",
+    )
+    episode = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/Season 01/e01.mkv",
+        parent_id=season,
+        season=1,
+        episode=1,
+        status="planned",
+    )
+    _insert_history_changeset(
+        settings.db_path,
+        library["library_id"],
+        changeset_id="cs_old",
+        created_at="2026-12-09T10:00:00.000Z",
+        operations=[("op_old", episode, "write_text", "/Show/Season 01/e01.nfo")],
+    )
+    _insert_history_changeset(
+        settings.db_path,
+        library["library_id"],
+        changeset_id="cs_new",
+        created_at="2026-12-10T10:00:00.000Z",
+        operations=[("op_new", show, "move", "/Show/Season 01/e01.mkv")],
+    )
+
+    response = client.get(f"/api/items/{show}/history", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [entry["changeset"]["id"] for entry in body["entries"]] == [
+        "cs_new",
+        "cs_old",
+    ]
+    assert body["entries"][1]["operations"][0]["id"] == "op_old"
+    item_ids = {item["id"] for item in body["items"]}
+    assert {show, season, episode} <= item_ids
+
+
+def test_item_history_paginates_changesets(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="剧集",
+        status="planned",
+    )
+    _insert_history_changeset(
+        settings.db_path,
+        library["library_id"],
+        changeset_id="cs_a",
+        created_at="2026-12-09T10:00:00.000Z",
+        operations=[("op_a", show, "move", "/Show/a.mkv")],
+    )
+    _insert_history_changeset(
+        settings.db_path,
+        library["library_id"],
+        changeset_id="cs_b",
+        created_at="2026-12-10T10:00:00.000Z",
+        operations=[("op_b", show, "move", "/Show/b.mkv")],
+    )
+
+    response = client.get(
+        f"/api/items/{show}/history?page=2&page_size=1", headers=auth_headers
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [entry["changeset"]["id"] for entry in body["entries"]] == ["cs_a"]

@@ -679,6 +679,16 @@ class ChangeSetAckDTO(BaseModel):
     status: Literal["applying", "undoing"]
 
 
+class ItemHistoryEntryDTO(BaseModel):
+    changeset: ChangeSetSummaryDTO
+    operations: list[ChangeOpDTO]
+
+
+class ItemHistoryDTO(BaseModel):
+    items: list[ItemSummaryDTO]
+    entries: list[ItemHistoryEntryDTO]
+
+
 class ChangeSetCreateDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
