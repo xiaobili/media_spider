@@ -57,9 +57,13 @@ watch(
   { immediate: true },
 )
 
-watch(endpoints, (list) => {
-  if (!form.endpointId && list[0]) form.endpointId = list[0].id
-})
+watch(
+  endpoints,
+  (list) => {
+    if (!form.endpointId && list[0]) form.endpointId = list[0].id
+  },
+  { immediate: true },
+)
 
 function validateStep(): boolean {
   clearErrors()

@@ -447,7 +447,7 @@ function openEpisode(episodeId: string): void {
               <dt class="text-base-content/40">解析标题</dt><dd>{{ item.title ?? '—' }}</dd>
               <dt class="text-base-content/40">原名</dt><dd>{{ item.original_title ?? item.metadata?.original_title ?? '—' }}</dd>
               <dt class="text-base-content/40">年份</dt><dd class="mono">{{ item.year ?? '—' }}</dd>
-              <dt class="text-base-content/40">季 / 集</dt><dd class="mono">{{ item.kind === 'episode' ? episodeLabel(item) : item.kind === 'tv' ? `${tree.seasons.length} 季 · ${tree.episodes.length} 集` : '—' }}</dd>
+              <dt class="text-base-content/40">季 / 集</dt><dd class="mono">{{ item.kind === 'episode' ? episodeLabel(item) : item.kind === 'tv' ? `${item.season_count ?? tree.seasons.length} 季 · ${item.episode_count ?? tree.episodes.length} 集` : '—' }}</dd>
               <dt class="text-base-content/40">上次扫描</dt><dd>{{ formatDateTime(item.updated_at) }}</dd>
               <dt class="text-base-content/40">解析警告</dt><dd>{{ item.status === 'failed' ? '年份与候选不匹配，建议人工确认' : '无' }}</dd>
             </dl>
