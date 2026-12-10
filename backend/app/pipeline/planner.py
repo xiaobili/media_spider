@@ -118,6 +118,7 @@ class Planner:
         size: int | None = None,
         mtime_ms: int | None = None,
         item_status: str | None = None,
+        gate_fields: dict[str, object] | None = None,
     ) -> dict[str, Any]:
         context = {
             "endpoint_id": self.endpoint.id,
@@ -137,7 +138,21 @@ class Planner:
             payload["source_mtime_ms"] = mtime_ms
         if item_status is not None:
             payload["item_status"] = item_status
+        if gate_fields:
+            payload.update(gate_fields)
         return payload
+
+    def _gate_fields(self, top: MediaItem) -> dict[str, object]:
+        """Confidence-gating context for every operation of a top-level item."""
+        fields: dict[str, object] = {"gate_status": top.status}
+        metadata_year = (top.metadata_json or {}).get("year")
+        if (
+            isinstance(top.year, int)
+            and isinstance(metadata_year, int)
+            and abs(top.year - metadata_year) > 2
+        ):
+            fields["gate_hard_rule"] = True
+        return fields
 
     def _metadata_payload(
         self,
@@ -148,6 +163,7 @@ class Planner:
         source_url: str | None = None,
         url_strategy: str | None = None,
         extra: dict[str, Any] | None = None,
+        gate_fields: dict[str, object] | None = None,
     ) -> dict[str, Any]:
         """Build a payload for a generated metadata op (NFO/poster/STRM).
 
@@ -165,6 +181,8 @@ class Planner:
             payload["url_strategy"] = url_strategy
         if extra:
             payload.update(extra)
+        if gate_fields:
+            payload.update(gate_fields)
         return payload
 
     def _strm_options(self) -> dict[str, Any]:
@@ -288,6 +306,7 @@ class Planner:
                                 size=video_file.size,
                                 mtime_ms=video_file.mtime_ms,
                                 item_status=leaf.status,
+                                gate_fields=self._gate_fields(top),
                             ),
                             confidence=top.confidence,
                             reason=reason,
@@ -343,6 +362,7 @@ class Planner:
                                 size=media_file.size,
                                 mtime_ms=media_file.mtime_ms,
                                 item_status=leaf.status,
+                                gate_fields=self._gate_fields(top),
                             ),
                             confidence=top.confidence,
                             reason="跟随视频重命名",
@@ -400,6 +420,8 @@ class Planner:
             targets: Sequence[dict[str, Any]],
             url_strategy: str | None = None,
             extra: dict[str, Any] | None = None,
+            confidence: int | None = None,
+            gate_fields: dict[str, object] | None = None,
         ) -> None:
             for target in targets:
                 if target != source_context:
@@ -421,7 +443,9 @@ class Planner:
                             source_url=source_url,
                             url_strategy=url_strategy,
                             extra=extra,
+                            gate_fields=gate_fields,
                         ),
+                        confidence=confidence,
                         reason=reason,
                     )
                 )
@@ -452,6 +476,8 @@ class Planner:
                     reason="生成 NFO",
                     content=nfo_content,
                     targets=metadata_targets,
+                    confidence=top.confidence,
+                    gate_fields=self._gate_fields(top),
                 )
 
                 # container NFOs (tvshow.nfo once per show, season.nfo once per season)
@@ -466,6 +492,8 @@ class Planner:
                             reason="生成 NFO",
                             content=nfo_gen.tvshow_nfo(top_metadata),
                             targets=metadata_targets,
+                            confidence=top.confidence,
+                            gate_fields=self._gate_fields(top),
                         )
                         poster_url = top_metadata.get("poster_url")
                         if poster_url:
@@ -476,6 +504,8 @@ class Planner:
                                 reason="上传海报",
                                 source_url=poster_url,
                                 targets=metadata_targets,
+                                confidence=top.confidence,
+                                gate_fields=self._gate_fields(top),
                             )
                     season = by_id.get(leaf.parent_id) if leaf.parent_id else None
                     if (
@@ -494,6 +524,8 @@ class Planner:
                                 (season.metadata_json or {}).get("title"),
                             ),
                             targets=metadata_targets,
+                            confidence=top.confidence,
+                            gate_fields=self._gate_fields(top),
                         )
 
                 # movie-level poster
@@ -507,6 +539,8 @@ class Planner:
                             reason="上传海报",
                             source_url=poster_url,
                             targets=metadata_targets,
+                            confidence=top.confidence,
+                            gate_fields=self._gate_fields(top),
                         )
 
         # STRM per strm_targets (independent of metadata_target)
@@ -522,7 +556,7 @@ class Planner:
                 warnings.append(
                     "未配置 MEDIASPIDER_PUBLIC_BASE_URL，STRM 使用相对播放地址"
                 )
-            for _top, leaf, target_video in leaf_records:
+            for top, leaf, target_video in leaf_records:
                 playback_url = self._playback_reference(target_video, url_strategy)
                 content = strm_gen.render_strm_content(playback_url, template)
                 emit(
@@ -533,6 +567,8 @@ class Planner:
                     content=content,
                     targets=strm_targets,
                     url_strategy=url_strategy,
+                    confidence=top.confidence,
+                    gate_fields=self._gate_fields(top),
                     extra={
                         "playback_endpoint_id": self.endpoint.id,
                         "playback_path": self._adapter_path(target_video),
@@ -784,6 +820,7 @@ class Planner:
                                 size=media_file.size,
                                 mtime_ms=media_file.mtime_ms,
                                 item_status=container.status,
+                                gate_fields=self._gate_fields(top),
                             ),
                             confidence=top.confidence,
                             reason="随条目目录整理",
