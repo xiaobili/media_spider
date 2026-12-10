@@ -167,3 +167,86 @@ def test_rescrape_episode_creates_scoped_rescrape_run(
     finally:
         connection.close()
     assert row == ("rescrape", show)
+
+
+def _insert_pending_changeset(
+    db_path: Any, library_id: str, item_id: str
+) -> tuple[str, str]:
+    now = "2026-12-10T00:00:00.000Z"
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, "
+            "created_at) VALUES ('cs_test', ?, 'planned', 'review_all', '{}', ?)",
+            (library_id, now),
+        )
+        connection.execute(
+            "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+            "source_path, target_path, payload_json, confidence, status, "
+            "created_at, updated_at) VALUES ('op_test', 'cs_test', ?, 'move', "
+            "'video', '/src.mkv', '/TV/movie.mkv', '{}', 95, 'pending', ?, ?)",
+            (item_id, now, now),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return "cs_test", "op_test"
+
+
+def test_apply_item_starts_changeset(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/movie.mkv",
+        title="电影",
+        status="planned",
+    )
+    changeset_id, op_id = _insert_pending_changeset(
+        settings.db_path, library["library_id"], item_id
+    )
+    calls: list[tuple[str, str, list[str]]] = []
+
+    class FakeManager:
+        def start_apply(self, cs: str, op_ids: Any) -> None:
+            calls.append(("apply", cs, list(op_ids)))
+
+        def start_undo(self, cs: str, op_ids: Any) -> None:
+            calls.append(("undo", cs, list(op_ids)))
+
+        async def stop(self) -> None:
+            return None
+
+    client.app.state.apply_manager = FakeManager()
+
+    response = client.post(f"/api/items/{item_id}/apply", headers=auth_headers)
+
+    assert response.status_code == 202, response.text
+    assert response.json() == {"id": changeset_id, "status": "applying"}
+    assert calls == [("apply", changeset_id, [op_id])]
+
+
+def test_apply_item_without_operations_returns_409(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/movie.mkv",
+        title="电影",
+        status="planned",
+    )
+
+    response = client.post(f"/api/items/{item_id}/apply", headers=auth_headers)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "NO_CHANGES"

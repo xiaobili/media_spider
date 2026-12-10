@@ -17,6 +17,7 @@ from app.api.deps import (
 from app.api.mappers import run_accepted
 from app.api.schemas import (
     CandidateDTO,
+    ChangeSetAckDTO,
     FileRoleLiteral,
     ItemDetailDTO,
     ItemFileDTO,
@@ -37,7 +38,7 @@ from app.db.models import Candidate, Library, MediaFile, MediaItem
 from app.domain.enums import ItemKind, RunKind
 from app.pipeline.scraper import Scraper
 from app.providers.registry import build_providers, close_providers
-from app.services import item_service, run_service
+from app.services import changeset_service, item_service, run_service
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -383,6 +384,42 @@ async def rescrape_item(
     if runner is not None:
         runner.wake()
     return run_accepted(run)
+
+
+@router.post("/{item_id}/apply", response_model=ChangeSetAckDTO, status_code=202)
+async def apply_item_operations(
+    item_id: str,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChangeSetAckDTO:
+    changeset, op_ids = await item_service.apply_item(db, item_id)
+    changeset = await changeset_service.begin_apply(
+        db, changeset_id=changeset.id, op_ids=op_ids
+    )
+    manager = request.app.state.apply_manager
+    if manager is None:
+        raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
+    manager.start_apply(changeset.id, op_ids)
+    return ChangeSetAckDTO(id=changeset.id, status="applying")
+
+
+@router.post("/{item_id}/undo", response_model=ChangeSetAckDTO, status_code=202)
+async def undo_item_operations(
+    item_id: str,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChangeSetAckDTO:
+    changeset, op_ids = await item_service.undo_item(db, item_id)
+    changeset = await changeset_service.begin_undo(
+        db, changeset_id=changeset.id, op_ids=op_ids
+    )
+    manager = request.app.state.apply_manager
+    if manager is None:
+        raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
+    manager.start_undo(changeset.id, op_ids)
+    return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 
 @router.post("/{item_id}/scan", response_model=RunAcceptedDTO, status_code=202)
