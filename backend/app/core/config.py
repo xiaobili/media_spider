@@ -38,11 +38,22 @@ class Settings(BaseSettings):
     db_busy_timeout_ms: int = Field(default=5000, ge=0)
     session_days: int = Field(default=7, ge=1)
     static_dir: Path = Path("/app/static")
+    public_base_url: str | None = None
 
     @field_validator("log_level", mode="before")
     @classmethod
     def _normalize_log_level(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _normalize_public_base_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("public_base_url must start with http:// or https://")
+        return value.rstrip("/")
 
     @field_validator("tz")
     @classmethod

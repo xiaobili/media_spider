@@ -70,3 +70,20 @@ def test_token_signed_with_other_secret_is_rejected() -> None:
         playback_service.verify_token(token)
 
     assert excinfo.value.code is ErrorCode.PLAYBACK_TOKEN_INVALID
+
+
+def test_expiry_boundary_is_exclusive() -> None:
+    token = playback_service.create_token(
+        "ep_1", "/Movies/A.mkv", ttl_seconds=10, now=1_000
+    )
+
+    claims = playback_service.verify_token(token, now=1_009)
+    assert claims.expires_at == 1_010
+
+    with pytest.raises(AppError) as excinfo:
+        playback_service.verify_token(token, now=1_010)
+    assert excinfo.value.code is ErrorCode.PLAYBACK_TOKEN_EXPIRED
+
+
+def test_default_ttl_covers_a_year() -> None:
+    assert playback_service.DEFAULT_TOKEN_TTL_SECONDS >= 365 * 24 * 60 * 60

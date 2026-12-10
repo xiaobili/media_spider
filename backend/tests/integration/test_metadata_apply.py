@@ -6,14 +6,17 @@ planner emits (Task 2): ``payload.target = {endpoint_id, root_path}`` and,
 for posters, ``payload.source_url`` instead of ``local_path``.
 """
 
+import asyncio
 from pathlib import Path
 
 import httpx
 import pytest
 import respx
+from app.adapters.local import LocalEndpoint
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
 from app.db.session import Database
 from app.services.changeset_service import get_operations
+from app.services.endpoint_service import build_adapter as real_build_adapter
 
 from tests.integration.execution_helpers import make_executor, seed, write
 
@@ -539,3 +542,156 @@ async def test_direct_strm_resolves_playback_url_at_apply(
     async with database.session_factory() as db:
         operations = await get_operations(db, changeset_id)
     assert operations[0].status == "applied"
+
+
+class ParentAwareEndpoint(LocalEndpoint):
+    """Local adapter that behaves like OpenList: mkdir is slow and non-recursive."""
+
+    async def mkdir(self, path: str) -> None:
+        await asyncio.sleep(0.05)
+        await super().mkdir(path)
+
+    async def write_text(
+        self, target: str, content: str, *, overwrite: bool = False
+    ) -> None:
+        parent = self._fs_path(target).parent
+        if not parent.is_dir():
+            raise FileNotFoundError(f"parent directory missing: {parent}")
+        await super().write_text(target, content, overwrite=overwrite)
+
+
+async def test_foreign_mkdirs_run_before_dependent_writes(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = tmp_path / "media"
+    mirror_media = tmp_path / "mirror"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    mirror_id = await add_mirror_endpoint(database, mirror_media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.write_concurrency = 4
+        source = target_context(library.endpoint_id, library.root_path)
+        await db.commit()
+    target = target_context(mirror_id, "/")
+    content = "<movie />"
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "mkdir",
+                "target_path": "/Mirror/A",
+                "payload": {"target": target, "reason": "创建目录"},
+            },
+            {
+                "kind": "mkdir",
+                "target_path": "/Mirror/A/B",
+                "payload": {"target": target, "reason": "创建目录"},
+            },
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/Mirror/A/B/movie.nfo",
+                "payload": {
+                    "source": source,
+                    "target": target,
+                    "content": content,
+                    "reason": "生成 NFO",
+                },
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        "app.pipeline.executor.build_adapter",
+        lambda endpoint: (
+            ParentAwareEndpoint(
+                endpoint.id, endpoint.base_url or "", endpoint.root_path
+            )
+            if endpoint.id == mirror_id
+            else real_build_adapter(endpoint)
+        ),
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    written = mirror_media / "Mirror" / "A" / "B" / "movie.nfo"
+    assert written.read_text(encoding="utf-8") == content
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    assert [op.status for op in operations] == ["applied", "applied", "applied"]
+
+
+async def test_foreign_target_includes_endpoint_root(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    mirror_media = tmp_path / "mirror"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    mirror_id = await add_mirror_endpoint(database, mirror_media, root_path="/cloud")
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        source = target_context(library.endpoint_id, library.root_path)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/泥面人 (2026)/movie.nfo",
+                "payload": {
+                    "source": source,
+                    "target": target_context(mirror_id, "/Mirror/Movies"),
+                    "content": "<movie />",
+                    "reason": "生成 NFO",
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    written = (
+        mirror_media / "cloud" / "Mirror" / "Movies" / "泥面人 (2026)" / "movie.nfo"
+    )
+    assert written.exists()
+
+
+async def test_same_endpoint_target_root_is_honored(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        source = target_context(library.endpoint_id, library.root_path)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/泥面人 (2026)/movie.nfo",
+                "payload": {
+                    "source": source,
+                    "target": target_context(str(source["endpoint_id"]), "/Mirror"),
+                    "content": "<movie />",
+                    "reason": "生成 NFO",
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    assert (media / "Mirror" / "泥面人 (2026)" / "movie.nfo").exists()

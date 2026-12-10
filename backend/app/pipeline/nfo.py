@@ -36,24 +36,52 @@ def _serialize(root: ET.Element) -> str:
     return _XML_DECLARATION + ET.tostring(root, encoding="unicode")
 
 
-def movie_nfo(metadata: Mapping[str, Any]) -> str:
-    """Render a ``<movie>`` NFO from a movie item's metadata payload."""
-    root = ET.Element("movie")
+def _unique_ids(metadata: Mapping[str, Any]) -> list[tuple[str, str, bool]]:
+    """Provider/external ids as ``(type, value, is_default)`` tuples."""
+    ids: dict[str, str] = {}
+    external = metadata.get("external_ids")
+    if isinstance(external, Mapping):
+        for key, value in external.items():
+            text = _text(value)
+            if isinstance(key, str) and key and text is not None:
+                ids[key] = text
+    provider = _text(metadata.get("provider"))
+    provider_id = _text(metadata.get("provider_id"))
+    if provider and provider_id and provider not in ids:
+        ids[provider] = provider_id
+
+    default_type = provider if provider in ids else None
+    return [
+        (id_type, value, id_type == default_type)
+        for id_type, value in ids.items()
+    ]
+
+
+def _add_common_fields(root: ET.Element, metadata: Mapping[str, Any]) -> None:
     _add(root, "title", metadata.get("title"))
     _add(root, "originaltitle", metadata.get("original_title"))
     _add(root, "year", metadata.get("year"))
     _add(root, "premiered", metadata.get("premiered"))
+    _add(root, "rating", metadata.get("rating"))
     _add(root, "plot", metadata.get("overview"))
+    for id_type, value, is_default in _unique_ids(metadata):
+        element = ET.SubElement(root, "uniqueid", {"type": id_type})
+        if is_default:
+            element.set("default", "true")
+        element.text = value
+
+
+def movie_nfo(metadata: Mapping[str, Any]) -> str:
+    """Render a ``<movie>`` NFO from a movie item's metadata payload."""
+    root = ET.Element("movie")
+    _add_common_fields(root, metadata)
     return _serialize(root)
 
 
 def tvshow_nfo(metadata: Mapping[str, Any]) -> str:
     """Render a ``<tvshow>`` NFO from a tv item's metadata payload."""
     root = ET.Element("tvshow")
-    _add(root, "title", metadata.get("title"))
-    _add(root, "originaltitle", metadata.get("original_title"))
-    _add(root, "year", metadata.get("year"))
-    _add(root, "premiered", metadata.get("premiered"))
+    _add_common_fields(root, metadata)
     return _serialize(root)
 
 

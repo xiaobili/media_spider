@@ -12,6 +12,7 @@ from app.db.models import Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
 from app.domain.enums import MediaType
 from app.domain.naming import DEFAULT_TEMPLATES
+from app.pipeline import nfo as nfo_gen
 from app.pipeline.planner import OperationDraft, PlanDraft, Planner
 from app.services import playback_service
 
@@ -472,6 +473,7 @@ async def test_strm_targets_generate_strm_write_text(
     claims = playback_service.verify_token(reference.removeprefix("/api/stream/"))
     assert claims.endpoint_id == endpoint_id
     assert claims.logical_path == "/Movies/A (2020)/A (2020).mkv"
+    assert any("PUBLIC_BASE_URL" in warning for warning in plan.warnings)
 
 
 async def test_strm_direct_strategy_marks_payload(
@@ -661,3 +663,156 @@ async def test_preflight_write_text_skips_identical_target(
     assert checked.error is None
     assert changed.status == "pending"
     assert changed.error is None
+
+
+async def add_endpoint(
+    database: Database, media: Path, *, name: str, root_path: str = "/"
+) -> str:
+    async with database.session_factory() as db:
+        endpoint = Endpoint(
+            name=name, kind="local", base_url=str(media), root_path=root_path
+        )
+        db.add(endpoint)
+        await db.commit()
+        return endpoint.id
+
+
+async def test_preflight_checks_foreign_target_not_source(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    mirror = tmp_path / "mirror"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+    mirror_id = await add_endpoint(database, mirror, name="mirror")
+    metadata = {"title": "A", "year": 2020}
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.strm_options_json = {
+            "metadata_target": "both",
+            "mirror": {"endpoint_id": mirror_id, "root_path": "/Mirror/Movies"},
+        }
+        await db.commit()
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata=metadata,
+    )
+    await add_file(database, item_id, "/A/old.mkv", size=1)
+
+    # The source already holds an identical NFO; the mirror does not.
+    nfo_path = media / "Movies" / "A (2020)" / "movie.nfo"
+    nfo_path.parent.mkdir(parents=True, exist_ok=True)
+    nfo_path.write_text(nfo_gen.movie_nfo(metadata), encoding="utf-8")
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        adapter = LocalEndpoint(endpoint.id, endpoint.base_url or "", endpoint.root_path)
+        planner = Planner(
+            db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
+        )
+        plan = await planner.plan(None)
+        checked = await planner.preflight(plan.operations)
+
+    nfo_ops = [op for op in checked if op.role == "movie_nfo"]
+    by_endpoint = {
+        op.payload["target"]["endpoint_id"]: op for op in nfo_ops
+    }
+    assert by_endpoint[endpoint_id].status == "skipped"
+    assert by_endpoint[mirror_id].status == "pending"
+    assert by_endpoint[mirror_id].error is None
+
+
+async def test_strm_resolver_uses_public_base_url(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, endpoint_id = await seed(
+        database,
+        media,
+        root_path="/Movies",
+        media_type="movie",
+        strm_options={
+            "strm_targets": [{"endpoint_id": "ep_strm", "root_path": "/STRM/Movies"}],
+            "url_strategy": "resolver",
+        },
+    )
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={"title": "A", "year": 2020},
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        adapter = LocalEndpoint(endpoint.id, endpoint.base_url or "", endpoint.root_path)
+        planner = Planner(
+            db,
+            library,
+            endpoint,
+            adapter,
+            DEFAULT_TEMPLATES[MediaType.MOVIE],
+            public_base_url="https://media.example",
+        )
+        plan = await planner.plan(None)
+
+    content = ops_by_role(plan, "strm")[0].payload["content"].strip()
+    assert content.startswith("https://media.example/api/stream/")
+    assert not any("PUBLIC_BASE_URL" in warning for warning in plan.warnings)
+
+
+async def test_conflict_suffix_is_reflected_in_strm_and_token(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    write(media / "Movies" / "A (2020)" / "A (2020).mkv")
+    library_id, endpoint_id = await seed(
+        database,
+        media,
+        root_path="/Movies",
+        media_type="movie",
+        strm_options={
+            "strm_targets": [{"endpoint_id": "ep_strm", "root_path": "/STRM/Movies"}],
+            "url_strategy": "resolver",
+        },
+    )
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={"title": "A", "year": 2020},
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    plan = await run_plan(
+        database, library_id, endpoint_id, DEFAULT_TEMPLATES[MediaType.MOVIE]
+    )
+
+    strm = ops_by_role(plan, "strm")[0]
+    assert strm.target_path == "/A (2020)/A (2020) (1).strm"
+    reference = strm.payload["content"].strip()
+    claims = playback_service.verify_token(
+        reference.removeprefix("/api/stream/")
+    )
+    assert claims.logical_path == "/Movies/A (2020)/A (2020) (1).mkv"

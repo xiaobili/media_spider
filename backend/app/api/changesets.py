@@ -31,11 +31,15 @@ router = APIRouter(prefix="/api/changesets", tags=["changesets"])
 @router.post("", response_model=ChangeSetDTO, status_code=201)
 async def create_changeset(
     payload: ChangeSetCreateDTO,
+    request: Request,
     context: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_db_session),
 ) -> ChangeSetDTO:
     changeset = await changeset_service.create_changeset(
-        db, library_id=payload.library_id, item_ids=payload.item_ids
+        db,
+        library_id=payload.library_id,
+        item_ids=payload.item_ids,
+        public_base_url=request.app.state.settings.public_base_url,
     )
     operations = await changeset_service.get_operations(db, changeset.id)
     return changeset_to_dto(changeset, operations)

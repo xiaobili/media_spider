@@ -8,8 +8,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.base import MediaEndpoint, build_endpoint_path
-from app.core.errors import ValidationError
+from app.adapters.base import MediaEndpoint, build_endpoint_path, close_adapter
+from app.core.errors import AppError, ValidationError
 from app.core.paths import join_logical_path, normalize_logical_path
 from app.db.models import Endpoint, Library, MediaFile, MediaItem
 from app.domain.enums import ItemKind, MediaType, OpKind
@@ -23,6 +23,7 @@ from app.pipeline import nfo as nfo_gen
 from app.pipeline import strm as strm_gen
 from app.pipeline.parser import parse_file, season_dir_index
 from app.services import playback_service
+from app.services.endpoint_service import build_adapter
 
 EXCLUDED_STATUSES = {"missing", "ignored", "rejected"}
 TOP_KINDS = {ItemKind.MOVIE.value, ItemKind.TV.value}
@@ -94,12 +95,14 @@ class Planner:
         endpoint: Endpoint,
         adapter: MediaEndpoint,
         template: str,
+        public_base_url: str | None = None,
     ) -> None:
         self.db = db
         self.library = library
         self.endpoint = endpoint
         self.adapter = adapter
         self.template = template
+        self.public_base_url = public_base_url
         self.media_type = MediaType(library.media_type)
 
     def _adapter_path(self, logical_path: str) -> str:
@@ -253,7 +256,6 @@ class Planner:
                     DEFAULT_TEMPLATES[template_media_type],
                     context,
                 )
-                leaf_records.append((top, leaf, target_video))
                 if warning:
                     draft.warnings.append(f"{video.path}: {warning}")
                 reason = "按命名模板整理"
@@ -268,6 +270,7 @@ class Planner:
                     if resolved is None:
                         draft.skipped_noop += 1
                         continue
+                    target_video = resolved
                     file_ops.append(
                         OperationDraft(
                             kind=(
@@ -295,6 +298,7 @@ class Planner:
                     )
                     dir_owner.setdefault(_dirname(resolved), leaf.id)
 
+                leaf_records.append((top, leaf, target_video))
                 target_video_dir = _dirname(target_video)
                 target_video_stem = _stem(target_video)
                 source_video_stem = _stem(video.path)
@@ -355,7 +359,10 @@ class Planner:
             )
         )
 
-        metadata_ops, foreign_dirs = self._metadata_ops(tops, leaf_records, by_id)
+        metadata_ops, foreign_dirs, metadata_warnings = self._metadata_ops(
+            tops, leaf_records, by_id
+        )
+        draft.warnings.extend(metadata_warnings)
 
         mkdir_ops = await self._mkdir_ops(file_ops, dir_owner, draft)
         mkdir_ops.extend(self._foreign_mkdir_ops(foreign_dirs))
@@ -367,16 +374,17 @@ class Planner:
         tops: Sequence[MediaItem],
         leaf_records: Sequence[tuple[MediaItem, MediaItem, str]],
         by_id: dict[str, MediaItem],
-    ) -> tuple[list[OperationDraft], set[tuple[str, str, str]]]:
+    ) -> tuple[list[OperationDraft], set[tuple[str, str, str]], list[str]]:
         """Generate NFO / poster / STRM ops per library.strm_options_json.
 
-        Returns the metadata ops plus the set of foreign (mirror/strm) target
+        Returns the metadata ops, the set of foreign (mirror/strm) target
         directories that need a deduped mkdir, keyed by
         ``(endpoint_id, root_path, dir_path)`` so identical dirs across leaves
-        collapse to a single op.
+        collapse to a single op, and planning warnings.
         """
         operations: list[OperationDraft] = []
         foreign_dirs: set[tuple[str, str, str]] = set()
+        warnings: list[str] = []
         options = self._strm_options()
         metadata_targets = self._metadata_targets()
         source_context = self._source_target_context()
@@ -510,6 +518,10 @@ class Planner:
         if strm_targets:
             url_strategy = options.get("url_strategy") or "resolver"
             template = options.get("content_template")
+            if url_strategy == "resolver" and not self.public_base_url:
+                warnings.append(
+                    "未配置 MEDIASPIDER_PUBLIC_BASE_URL，STRM 使用相对播放地址"
+                )
             for _top, leaf, target_video in leaf_records:
                 playback_url = self._playback_reference(target_video, url_strategy)
                 content = strm_gen.render_strm_content(playback_url, template)
@@ -528,7 +540,7 @@ class Planner:
                     },
                 )
 
-        return operations, foreign_dirs
+        return operations, foreign_dirs, warnings
 
     def _playback_reference(self, target_video: str, url_strategy: str) -> str:
         """Playback reference baked into STRM content at plan time.
@@ -541,7 +553,8 @@ class Planner:
             token = playback_service.create_token(
                 self.endpoint.id, self._adapter_path(target_video)
             )
-            return f"/api/stream/{token}"
+            base = self.public_base_url or ""
+            return f"{base}/api/stream/{token}"
         logical_path = normalize_logical_path(target_video).lstrip("/")
         return f"/api/stream/{self.endpoint.id}/{logical_path}"
 
@@ -828,26 +841,85 @@ class Planner:
         self, operations: Sequence[OperationDraft]
     ) -> list[OperationDraft]:
         try:
-            capabilities = await self.adapter.capabilities(refresh=False)
+            source_capabilities = await self.adapter.capabilities(refresh=False)
         except OSError as exc:
             return [
                 replace(op, status="failed", error=f"端点不可用: {exc}")
                 for op in operations
             ]
-        return [await self._preflight_op(op, capabilities) for op in operations]
+        targets: dict[str, tuple[MediaEndpoint, Any, str]] = {}
+        try:
+            return [
+                await self._preflight_op(op, source_capabilities, targets)
+                for op in operations
+            ]
+        finally:
+            for adapter, _, _ in targets.values():
+                await close_adapter(adapter)
+
+    async def _preflight_context(
+        self,
+        context: Any,
+        logical_path: str,
+        source_capabilities: Any,
+        targets: dict[str, tuple[MediaEndpoint, Any, str]],
+    ) -> tuple[MediaEndpoint, Any, str]:
+        """Resolve the adapter, capabilities and adapter path for a payload context."""
+        endpoint_id = context.get("endpoint_id") if isinstance(context, dict) else None
+        root_path = context.get("root_path") if isinstance(context, dict) else None
+
+        if not isinstance(endpoint_id, str) or endpoint_id == self.endpoint.id:
+            if isinstance(root_path, str) and root_path != self.library.root_path:
+                path = build_endpoint_path(
+                    self.endpoint.root_path, root_path, logical_path
+                )
+            else:
+                path = self._adapter_path(logical_path)
+            return self.adapter, source_capabilities, path
+
+        cached = targets.get(endpoint_id)
+        if cached is None:
+            endpoint = await self.db.get(Endpoint, endpoint_id)
+            if endpoint is None or not endpoint.enabled:
+                raise ValidationError(f"目标端点不存在或已禁用: {endpoint_id}")
+            adapter = build_adapter(endpoint)
+            capabilities = await adapter.capabilities(refresh=False)
+            cached = (adapter, capabilities, endpoint.root_path)
+            targets[endpoint_id] = cached
+        adapter, capabilities, endpoint_root = cached
+        target_root = root_path if isinstance(root_path, str) else "/"
+        return (
+            adapter,
+            capabilities,
+            build_endpoint_path(endpoint_root, target_root, logical_path),
+        )
 
     async def _preflight_op(
-        self, op: OperationDraft, capabilities: Any
+        self,
+        op: OperationDraft,
+        source_capabilities: Any,
+        targets: dict[str, tuple[MediaEndpoint, Any, str]],
     ) -> OperationDraft:
         if op.status == "skipped":
             return op
         if op.target_path is None:
             return replace(op, status="failed", error="缺少目标路径")
+        try:
+            adapter, capabilities, adapter_path = await self._preflight_context(
+                op.payload.get("target"),
+                op.target_path,
+                source_capabilities,
+                targets,
+            )
+        except (OSError, AppError) as exc:
+            message = exc.message if isinstance(exc, AppError) else str(exc)
+            return replace(op, status="failed", error=f"目标端点不可用: {message}")
+
         if op.kind == OpKind.MKDIR.value:
             if not capabilities.mkdir:
                 return replace(op, status="failed", error="端点不支持 mkdir")
             try:
-                info = await self.adapter.stat(self._adapter_path(op.target_path))
+                info = await adapter.stat(adapter_path)
             except OSError as exc:
                 return replace(op, status="failed", error=f"端点不可用: {exc}")
             if info is not None:
@@ -867,10 +939,11 @@ class Planner:
                 if not isinstance(content, str):
                     return replace(op, status="failed", error="write_text 缺少 content")
                 try:
-                    target_path = self._adapter_path(op.target_path)
-                    target_info = await self.adapter.stat(target_path)
+                    target_info = await adapter.stat(adapter_path)
                     existing = (
-                        await self.adapter.read_bytes(target_path, len(content.encode()) + 1)
+                        await adapter.read_bytes(
+                            adapter_path, len(content.encode()) + 1
+                        )
                         if target_info is not None
                         else None
                     )
@@ -886,9 +959,16 @@ class Planner:
         if not required:
             return replace(op, status="failed", error=f"端点不支持 {op.kind}")
         try:
-            source_info = await self.adapter.stat(self._adapter_path(op.source_path))
-        except OSError as exc:
-            return replace(op, status="failed", error=f"端点不可用: {exc}")
+            source_adapter, _, source_adapter_path = await self._preflight_context(
+                op.payload.get("source") or op.payload.get("target"),
+                op.source_path,
+                source_capabilities,
+                targets,
+            )
+            source_info = await source_adapter.stat(source_adapter_path)
+        except (OSError, AppError) as exc:
+            message = exc.message if isinstance(exc, AppError) else str(exc)
+            return replace(op, status="failed", error=f"端点不可用: {message}")
         if source_info is None:
             return replace(op, status="failed", error="源文件不存在")
         if op.source_size is not None and source_info.size != op.source_size:
@@ -902,7 +982,7 @@ class Planner:
         if op.source_path == op.target_path:
             return replace(op, status="skipped", error=None)
         try:
-            target_info = await self.adapter.stat(self._adapter_path(op.target_path))
+            target_info = await adapter.stat(adapter_path)
         except OSError as exc:
             return replace(op, status="failed", error=f"端点不可用: {exc}")
         if target_info is not None:

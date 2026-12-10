@@ -11,4 +11,5 @@ services:
     environment:
       MEDIASPIDER_DATA_DIR: /data
       MEDIASPIDER_SECRET_KEY: ${MEDIASPIDER_SECRET_KEY:-}
+      MEDIASPIDER_PUBLIC_BASE_URL: ${MEDIASPIDER_PUBLIC_BASE_URL:-}
     restart: unless-stopped

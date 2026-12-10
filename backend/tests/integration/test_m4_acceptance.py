@@ -200,7 +200,11 @@ async def test_metadata_strm_and_emby_end_to_end(
     )
 
     async with database.session_factory() as db:
-        changeset = await changeset_service.create_changeset(db, library_id=library_id)
+        changeset = await changeset_service.create_changeset(
+            db,
+            library_id=library_id,
+            public_base_url="https://media.example",
+        )
         roles = {op.role for op in await changeset_service.get_operations(db, changeset.id)}
         changeset_id = changeset.id
     assert {"movie_nfo", "poster", "strm"} <= roles
@@ -220,8 +224,8 @@ async def test_metadata_strm_and_emby_end_to_end(
 
     strm_path = strm_dir / "STRM" / "Movies" / "A (2020)" / "A (2020).strm"
     reference = strm_path.read_text(encoding="utf-8").strip()
-    assert reference.startswith("/api/stream/")
-    claims = verify_token(reference.removeprefix("/api/stream/"))
+    assert reference.startswith("https://media.example/api/stream/")
+    claims = verify_token(reference.removeprefix("https://media.example/api/stream/"))
     assert claims.endpoint_id == source_id
     assert claims.logical_path == "/Movies/A (2020)/A (2020).mkv"
 

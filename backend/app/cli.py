@@ -281,7 +281,10 @@ async def _plan_command(
     try:
         async with database.session_factory() as db:
             changeset = await changeset_service.create_changeset(
-                db, library_id=library_id, item_ids=item_ids
+                db,
+                library_id=library_id,
+                item_ids=item_ids,
+                public_base_url=settings.public_base_url,
             )
             operations = await changeset_service.get_operations(db, changeset.id)
             return {

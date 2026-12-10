@@ -22,7 +22,7 @@ from app.core.secrets import get_secret_key
 from app.db.models import Endpoint
 from app.services.endpoint_service import build_adapter
 
-DEFAULT_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60
+DEFAULT_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60
 _TOKEN_VERSION = 1
 # Domain-separate playback tokens from stored-credential encryption.
 _CIPHER_PREFIX = "playback-token:"
@@ -79,6 +79,7 @@ def verify_token(
         or not isinstance(endpoint_id, str)
         or not endpoint_id
         or not isinstance(logical_path, str)
+        or not logical_path
         or not isinstance(expires_at, int)
     ):
         raise AppError(code=ErrorCode.PLAYBACK_TOKEN_INVALID)

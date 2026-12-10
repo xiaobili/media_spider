@@ -47,7 +47,11 @@ def _stats(
 
 
 async def create_changeset(
-    db: AsyncSession, *, library_id: str, item_ids: Sequence[str] | None = None
+    db: AsyncSession,
+    *,
+    library_id: str,
+    item_ids: Sequence[str] | None = None,
+    public_base_url: str | None = None,
 ) -> ChangeSet:
     library = await db.get(Library, library_id)
     if library is None:
@@ -59,7 +63,9 @@ async def create_changeset(
     template = await naming_service.resolve_template(db, library)
     adapter = build_adapter(endpoint)
     try:
-        planner = Planner(db, library, endpoint, adapter, template)
+        planner = Planner(
+            db, library, endpoint, adapter, template, public_base_url=public_base_url
+        )
         draft = await planner.plan(item_ids)
         operations = await planner.preflight(draft.operations)
     finally:

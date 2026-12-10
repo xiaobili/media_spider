@@ -179,3 +179,56 @@ class TestXmlSafety:
         xml_text = movie_nfo({"title": "&lt;script&gt;"})
 
         assert "&amp;lt;script&amp;gt;" in xml_text
+
+
+class TestExternalIdsAndRatings:
+    def test_movie_rating_and_uniqueids(self) -> None:
+        root = parse(
+            movie_nfo(
+                {
+                    "title": "泥面人",
+                    "rating": 8.6,
+                    "provider": "tmdb",
+                    "provider_id": 42,
+                    "external_ids": {"imdb": "tt0000042", "tvdb": "7"},
+                }
+            )
+        )
+
+        assert root.findtext("rating") == "8.6"
+        ids = {
+            element.get("type"): (element.text, element.get("default"))
+            for element in root.findall("uniqueid")
+        }
+        assert ids["tmdb"] == ("42", "true")
+        assert ids["imdb"] == ("tt0000042", None)
+        assert ids["tvdb"] == ("7", None)
+
+    def test_tvshow_plot_rating_and_bangumi_uniqueid(self) -> None:
+        root = parse(
+            tvshow_nfo(
+                {
+                    "title": "繁花",
+                    "overview": "上海往事",
+                    "rating": 9.0,
+                    "provider": "bangumi",
+                    "provider_id": 456,
+                }
+            )
+        )
+
+        assert root.findtext("plot") == "上海往事"
+        assert root.findtext("rating") == "9.0"
+        [uniqueid] = root.findall("uniqueid")
+        assert uniqueid.get("type") == "bangumi"
+        assert uniqueid.get("default") == "true"
+        assert uniqueid.text == "456"
+
+    def test_unknown_external_id_types_are_emitted(self) -> None:
+        root = parse(
+            movie_nfo({"title": "T", "external_ids": {"letterboxd": "abc"}})
+        )
+
+        [uniqueid] = root.findall("uniqueid")
+        assert uniqueid.get("type") == "letterboxd"
+        assert uniqueid.get("default") is None

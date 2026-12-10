@@ -2181,9 +2181,12 @@ class PlaybackUrlResolver(Protocol):
 1. `direct`：直接使用 OpenList 解析出的播放地址。
 2. `resolver`（推荐）：STRM 写固定地址 `GET /api/stream/{token}`，服务端实时解析并 302。
 
+- resolver 必须写入播放器可访问的**绝对** URL：配置 `MEDIASPIDER_PUBLIC_BASE_URL`
+  后生成 `{base}/api/stream/{token}`；未配置时计划告警并退回相对路径。
 - token 签名包含 `endpoint_id`、`logical_path`、`expires_at`；不包含明文凭据。
+- token 默认有效期 365 天；重新计划 / 应用会重写 STRM 并续期。
 - STRM 内容模板可配置，默认一行 `{{ playback_url }}` + 换行。
-- 文件名与视频命名模板一致，扩展名 `.strm`。
+- 文件名与视频命名模板一致，扩展名 `.strm`；命名冲突时随实际目标视频追加 ` (1)`。
 - 每个电影 / 单集一个 STRM。
 
 ### 8.8 Emby / Jellyfin

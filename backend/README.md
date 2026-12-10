@@ -14,8 +14,9 @@ OpenList / 本地媒体库的识别后端：扫描 → 解析 → 刮削 → SQL
   启动恢复、覆盖写备份、Apply/Undo API 与 CLI。
 - **M3**：OpenList 端点适配（token / 用户名密码登录）、能力探测、分页读写、
   `File-Path` 上传编码探测与缓存、QUARK get+list 一致性轮询、覆盖写、备份恢复。
-- **M4**：NFO / 海报 / STRM 生成与多端点写入；`resolver` 策略签发 HMAC/Fernet
-  播放 token（`GET /api/stream/{token}` 302 到当前播放地址，`direct` 在应用时解析）；
+- **M4**：NFO / 海报 / STRM 生成与多端点写入；`resolver` 策略签发 Fernet
+  播放 token（配置 `MEDIASPIDER_PUBLIC_BASE_URL` 后写入绝对
+  `GET /api/stream/{token}`，302 到当前播放地址；`direct` 在应用时解析）；
   应用完成后按库映射定向或全库刷新 Emby（API Key 加密存储，失败只告警）。
 - **未实现**：自动应用阈值（M5）、定时任务（M6）。
 
@@ -109,6 +110,7 @@ docker compose up --build
 | `MEDIASPIDER_PROVIDER_CONCURRENCY` | `4` | Provider 并发上限（当前按 Provider 预设限流） |
 | `MEDIASPIDER_LOG_LEVEL` | `INFO` | `DEBUG/INFO/WARN/ERROR` |
 | `MEDIASPIDER_TZ` | `Asia/Shanghai` | 展示时区 |
+| `MEDIASPIDER_PUBLIC_BASE_URL` | — | 对外访问地址（如 `https://media.example`）；配置后 STRM 写入绝对 `/api/stream/{token}` URL |
 
 ## 目录
 

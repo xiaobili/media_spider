@@ -101,6 +101,7 @@ class ChangesetExecutor:
         self.backup_store = backup_store
         self.coordinator = coordinator
         self._target_adapters: dict[str, MediaEndpoint] = {}
+        self._target_roots: dict[str, str] = {}
         self._target_adapters_lock = asyncio.Lock()
 
     def _adapter_path(self, logical_path: str) -> str:
@@ -121,14 +122,21 @@ class ChangesetExecutor:
         context = target if isinstance(target, dict) else None
         endpoint_id = context.get("endpoint_id") if context else None
         root_path = context.get("root_path") if context else None
-        if (
-            not isinstance(endpoint_id, str)
-            or not isinstance(root_path, str)
-            or endpoint_id == self.endpoint.id
-        ):
+        if not isinstance(endpoint_id, str) or not isinstance(root_path, str):
             return self.adapter, self._adapter_path(logical_path)
+        if endpoint_id == self.endpoint.id:
+            if root_path == self.library.root_path:
+                return self.adapter, self._adapter_path(logical_path)
+            return self.adapter, build_endpoint_path(
+                self.endpoint.root_path, root_path, logical_path
+            )
         adapter = await self._target_adapter(endpoint_id)
-        return adapter, build_endpoint_path(root_path, "/", logical_path)
+        return (
+            adapter,
+            build_endpoint_path(
+                self._target_roots[endpoint_id], root_path, logical_path
+            ),
+        )
 
     async def _target_adapter(self, endpoint_id: str) -> MediaEndpoint:
         adapter = self._target_adapters.get(endpoint_id)
@@ -146,11 +154,13 @@ class ChangesetExecutor:
                 raise ExecutionError(f"目标端点已禁用: {endpoint_id}")
             adapter = build_adapter(endpoint)
             self._target_adapters[endpoint_id] = adapter
+            self._target_roots[endpoint_id] = endpoint.root_path
             return adapter
 
     async def _close_target_adapters(self) -> None:
         adapters = list(self._target_adapters.values())
         self._target_adapters.clear()
+        self._target_roots.clear()
         for adapter in adapters:
             await close_adapter(adapter)
 
@@ -234,8 +244,14 @@ class ChangesetExecutor:
             self.endpoint.id, endpoint_cap
         )
 
-        groups = self._group_operations(operations, reverse=False)
         try:
+            await self._run_mkdir_phase(
+                operations, library_semaphore, endpoint_semaphore
+            )
+            groups = self._group_operations(
+                [op for op in operations if op.kind != OpKind.MKDIR.value],
+                reverse=False,
+            )
             await asyncio.gather(
                 *(
                     self._run_group(group, library_semaphore, endpoint_semaphore)
@@ -265,13 +281,22 @@ class ChangesetExecutor:
         endpoint_semaphore = self.coordinator.endpoint_semaphore(
             self.endpoint.id, endpoint_cap
         )
-        groups = self._group_operations(operations, reverse=True)
+        groups = self._group_operations(
+            [op for op in operations if op.kind != OpKind.MKDIR.value],
+            reverse=True,
+        )
         try:
             await asyncio.gather(
                 *(
                     self._run_undo_group(group, library_semaphore, endpoint_semaphore)
                     for group in groups
                 )
+            )
+            await self._run_mkdir_phase(
+                operations,
+                library_semaphore,
+                endpoint_semaphore,
+                undo=True,
             )
             await self._finalize_undo(changeset_id)
         finally:
@@ -428,6 +453,31 @@ class ChangesetExecutor:
                 changeset.status = "partially_applied"
             changeset.undone_at = utc_now_iso()
             await db.commit()
+
+    async def _run_mkdir_phase(
+        self,
+        operations: Sequence[ChangeOp],
+        library_semaphore: asyncio.Semaphore,
+        endpoint_semaphore: asyncio.Semaphore,
+        *,
+        undo: bool = False,
+    ) -> None:
+        """Create parents before writes; remove children before parents on undo.
+
+        Runs sequentially because OpenList mkdir is non-recursive and both
+        source and mirror/STRM directories may be nested.
+        """
+        mkdir_ops = [op for op in operations if op.kind == OpKind.MKDIR.value]
+        ordered = sorted(
+            mkdir_ops,
+            key=lambda op: (op.target_path or "").count("/"),
+            reverse=undo,
+        )
+        for operation in ordered:
+            if undo:
+                await self._run_undo_group([operation], library_semaphore, endpoint_semaphore)
+            else:
+                await self._run_group([operation], library_semaphore, endpoint_semaphore)
 
     async def _run_group(
         self,
