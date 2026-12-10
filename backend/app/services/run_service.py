@@ -32,6 +32,35 @@ def default_stats() -> dict[str, int]:
     return dict(RUN_STATS_DEFAULTS)
 
 
+RETRYABLE_RUN_STATUSES = {
+    RunStatus.FAILED.value,
+    RunStatus.CANCELLED.value,
+    RunStatus.INTERRUPTED.value,
+}
+
+
+async def retry_run(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    max_concurrent_runs: int = 1,
+) -> Run:
+    run = await db.get(Run, run_id)
+    if run is None:
+        raise NotFoundError("运行不存在")
+    if run.status not in RETRYABLE_RUN_STATUSES:
+        raise AppError(
+            code=ErrorCode.RUN_STATE_INVALID, message="该运行状态不允许重试"
+        )
+    return await create_run(
+        db,
+        library_id=run.library_id,
+        scan_mode=run.scan_mode,
+        scope_item_id=run.scope_item_id,
+        max_concurrent_runs=max_concurrent_runs,
+    )
+
+
 async def create_run(
     db: AsyncSession,
     *,

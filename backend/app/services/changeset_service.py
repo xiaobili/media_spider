@@ -74,6 +74,53 @@ def auto_operation_ids(operations: Sequence[ChangeOp]) -> list[str]:
     ]
 
 
+async def reset_failed_operations(
+    db: AsyncSession, *, changeset_id: str
+) -> list[str]:
+    """Reset enabled failed ops to pending for an explicit retry."""
+    changeset = await get_changeset(db, changeset_id)
+    if changeset.status not in (
+        ChangeSetStatus.FAILED.value,
+        ChangeSetStatus.PARTIALLY_APPLIED.value,
+    ):
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="当前变更单状态不允许重试",
+        )
+    failed = list(
+        await db.scalars(
+            select(ChangeOp).where(
+                ChangeOp.changeset_id == changeset_id,
+                ChangeOp.status == OpStatus.FAILED.value,
+            )
+        )
+    )
+    op_ids: list[str] = []
+    for operation in failed:
+        payload = operation.payload_json or {}
+        if payload.get("enabled", True) is False:
+            continue
+        operation.status = OpStatus.PENDING.value
+        operation.error = None
+        op_ids.append(operation.id)
+    if not op_ids:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="没有可重试的失败操作",
+        )
+
+    changeset.status = ChangeSetStatus.PLANNED.value
+    operations = await get_operations(db, changeset_id)
+    stats = changeset.stats_json or {}
+    changeset.stats_json = _stats(
+        operations,
+        items=int(stats.get("items", 0)),
+        skipped_noop=int(stats.get("skipped_noop", 0)),
+    )
+    await db.commit()
+    return op_ids
+
+
 _apply_locks: WeakKeyDictionary[
     asyncio.AbstractEventLoop, dict[str, asyncio.Lock]
 ] = WeakKeyDictionary()

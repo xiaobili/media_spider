@@ -1,0 +1,202 @@
+"""Retry API tests for runs and change sets (M6 Task 4)."""
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from app.core.ids import new_id
+from app.core.time import utc_now_iso
+from fastapi.testclient import TestClient
+
+
+def _insert_run(
+    db_path: Path, library_id: str, *, status: str, scan_mode: str = "incremental"
+) -> str:
+    run_id = new_id("run_")
+    now = utc_now_iso()
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO runs (id, library_id, kind, scan_mode, status, stage, "
+            "stats_json, created_at, started_at, finished_at, scope_item_id) "
+            "VALUES (?, ?, 'identify', ?, ?, 'done', '{}', ?, ?, ?, NULL)",
+            (run_id, library_id, scan_mode, status, now, now, now),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return run_id
+
+
+def _insert_failed_changeset(
+    db_path: Path,
+    library_id: str,
+    *,
+    changeset_status: str = "failed",
+    ops: list[dict[str, Any]] | None = None,
+) -> tuple[str, list[str]]:
+    changeset_id = new_id("cs_")
+    now = utc_now_iso()
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, created_at) "
+            "VALUES (?, ?, ?, 'review_all', '{}', ?)",
+            (changeset_id, library_id, changeset_status, now),
+        )
+        op_ids = []
+        for op in ops or []:
+            op_id = new_id("op_")
+            op_ids.append(op_id)
+            connection.execute(
+                "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+                "source_path, target_path, payload_json, confidence, status, error, "
+                "applied_at, created_at, updated_at) "
+                "VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, 90, ?, ?, NULL, ?, ?)",
+                (
+                    op_id,
+                    changeset_id,
+                    op["kind"],
+                    op.get("role"),
+                    op["target_path"],
+                    json.dumps(op.get("payload", {})),
+                    op.get("status", "failed"),
+                    op.get("error", "boom"),
+                    now,
+                    now,
+                ),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+    return changeset_id, op_ids
+
+
+def _wait(
+    client: TestClient, changeset_id: str, statuses: set[str], timeout: float = 10
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/changesets/{changeset_id}")
+        assert response.status_code == 200
+        body = response.json()
+        if body["status"] in statuses:
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"changeset did not reach {statuses}")
+
+
+def test_retry_failed_run_creates_new_run(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    run_id = _insert_run(settings.db_path, library["library_id"], status="failed")
+
+    response = client.post(f"/api/runs/{run_id}/retry", headers=auth_headers)
+
+    assert response.status_code == 202, response.text
+    assert response.json()["id"] != run_id
+    assert client.get(f"/api/runs/{response.json()['id']}").status_code == 200
+
+
+def test_retry_completed_run_is_rejected(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    run_id = _insert_run(settings.db_path, library["library_id"], status="completed")
+
+    response = client.post(f"/api/runs/{run_id}/retry", headers=auth_headers)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "RUN_STATE_INVALID"
+
+
+def test_retry_changeset_resets_failed_ops_and_applies(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    changeset_id, op_ids = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        ops=[
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/retry.nfo",
+                "payload": {"content": "<movie />", "reason": "retry", "gate": "review"},
+            }
+        ],
+    )
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+
+    assert response.status_code == 202, response.text
+    final = _wait(client, changeset_id, {"applied", "partially_applied", "failed"})
+    assert final["status"] == "applied"
+    retried = next(op for op in final["operations"] if op["id"] == op_ids[0])
+    assert retried["status"] == "applied"
+    assert (media_root / "TV" / "retry.nfo").exists()
+
+
+def test_retry_changeset_without_failed_ops_is_409(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    changeset_id, _ = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        changeset_status="partially_applied",
+        ops=[
+            {
+                "kind": "write_text",
+                "target_path": "/pending.nfo",
+                "payload": {"content": "<x />", "gate": "review"},
+                "status": "pending",
+            }
+        ],
+    )
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "CHANGESET_STATE_INVALID"
+
+
+def test_retry_skips_disabled_failed_ops(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    changeset_id, _ = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        ops=[
+            {
+                "kind": "write_text",
+                "target_path": "/disabled.nfo",
+                "payload": {"content": "<x />", "enabled": False, "gate": "review"},
+            }
+        ],
+    )
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+
+    assert response.status_code == 409

@@ -15,6 +15,7 @@ class ErrorCode(StrEnum):
     RUN_ACTIVE = "RUN_ACTIVE"
     LIBRARY_BUSY = "LIBRARY_BUSY"
     RUN_NOT_CANCELLABLE = "RUN_NOT_CANCELLABLE"
+    RUN_STATE_INVALID = "RUN_STATE_INVALID"
     CHANGESET_STATE_INVALID = "CHANGESET_STATE_INVALID"
     NO_CHANGES = "NO_CHANGES"
     PREFLIGHT_FAILED = "PREFLIGHT_FAILED"
@@ -51,6 +52,7 @@ ERROR_SPECS: Final[dict[ErrorCode, ErrorSpec]] = {
     ErrorCode.RUN_ACTIVE: ErrorSpec(409, False),
     ErrorCode.LIBRARY_BUSY: ErrorSpec(409, False),
     ErrorCode.RUN_NOT_CANCELLABLE: ErrorSpec(409, False),
+    ErrorCode.RUN_STATE_INVALID: ErrorSpec(409, False),
     ErrorCode.CHANGESET_STATE_INVALID: ErrorSpec(409, False),
     ErrorCode.NO_CHANGES: ErrorSpec(409, False),
     ErrorCode.PREFLIGHT_FAILED: ErrorSpec(422, False),
@@ -81,6 +83,7 @@ DEFAULT_MESSAGES: Final[dict[ErrorCode, str]] = {
     ErrorCode.RUN_ACTIVE: "同一媒体库已有运行中的任务",
     ErrorCode.LIBRARY_BUSY: "同一媒体库正在运行或应用变更",
     ErrorCode.RUN_NOT_CANCELLABLE: "运行已结束，无法取消",
+    ErrorCode.RUN_STATE_INVALID: "运行状态不允许该操作",
     ErrorCode.CHANGESET_STATE_INVALID: "变更单当前状态不允许该操作",
     ErrorCode.NO_CHANGES: "没有需要执行的变更",
     ErrorCode.PREFLIGHT_FAILED: "预检失败",

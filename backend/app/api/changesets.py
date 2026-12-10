@@ -148,6 +148,26 @@ async def apply_changeset(
     return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 
+@router.post("/{changeset_id}/retry", response_model=ChangeSetAckDTO, status_code=202)
+async def retry_changeset(
+    changeset_id: str,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChangeSetAckDTO:
+    op_ids = await changeset_service.reset_failed_operations(
+        db, changeset_id=changeset_id
+    )
+    changeset = await changeset_service.begin_apply(
+        db, changeset_id=changeset_id, op_ids=op_ids
+    )
+    manager = request.app.state.apply_manager
+    if manager is None:
+        raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
+    manager.start_apply(changeset.id, op_ids)
+    return ChangeSetAckDTO(id=changeset.id, status="applying")
+
+
 @router.post("/{changeset_id}/undo", response_model=ChangeSetAckDTO, status_code=202)
 async def undo_changeset(
     changeset_id: str,

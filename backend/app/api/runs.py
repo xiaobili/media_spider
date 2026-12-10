@@ -128,6 +128,23 @@ async def get_run(
     return run_to_dto(run)
 
 
+@router.post("/{run_id}/retry", response_model=RunAcceptedDTO, status_code=202)
+async def retry_run(
+    run_id: str,
+    request: Request,
+    context: AuthContext = Depends(require_csrf),
+    settings: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_db_session),
+) -> RunAcceptedDTO:
+    run = await run_service.retry_run(
+        db, run_id=run_id, max_concurrent_runs=settings.max_concurrent_runs
+    )
+    runner = request.app.state.runner
+    if runner is not None:
+        runner.wake()
+    return run_accepted(run)
+
+
 @router.post("/{run_id}/cancel", response_model=RunCancelAckDTO, status_code=202)
 async def cancel_run(
     run_id: str,
