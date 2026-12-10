@@ -38,6 +38,7 @@ from app.services.run_service import recover_interrupted_runs
 from app.workers.apply_manager import ApplyManager
 from app.workers.events import EventBus
 from app.workers.runner import Runner
+from app.workers.scheduler import SchedulerService
 
 logger = logging.getLogger(__name__)
 
@@ -169,10 +170,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         app.state.runner = runner
         runner.start()
+        scheduler = SchedulerService(
+            app.state.database,
+            runner=runner,
+            apply_manager=apply_manager,
+            settings=settings,
+        )
+        app.state.scheduler = scheduler
+        await scheduler.start()
         app.state.worker_status = "idle"
         try:
             yield
         finally:
+            await scheduler.stop()
             await runner.stop()
             await app.state.apply_manager.stop()
             app.state.worker_status = "stopped"
@@ -185,6 +195,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.worker_status = "stopped"
     app.state.runner = None
     app.state.apply_manager = None
+    app.state.scheduler = None
     app.state.events = EventBus()
     app.state.login_limiter = SlidingWindowLimiter(limit=5, window_seconds=60.0)
 

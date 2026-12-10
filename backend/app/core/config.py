@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     session_days: int = Field(default=7, ge=1)
     static_dir: Path = Path("/app/static")
     public_base_url: str | None = None
+    scheduler_enabled: bool = True
 
     @field_validator("log_level", mode="before")
     @classmethod

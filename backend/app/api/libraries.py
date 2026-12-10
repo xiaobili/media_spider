@@ -36,6 +36,12 @@ from app.services.library_service import LibraryStats
 router = APIRouter(prefix="/api/libraries", tags=["libraries"])
 
 
+def _sync_scheduler(request: Request, library: Library) -> None:
+    scheduler = getattr(request.app.state, "scheduler", None)
+    if scheduler is not None:
+        scheduler.sync_library(library)
+
+
 def library_to_dto(library: Library, stats: LibraryStats) -> LibraryDTO:
     try:
         scan_options = ScanOptionsDTO.model_validate(library.scan_options_json or {})
@@ -125,6 +131,7 @@ async def list_libraries(
 @router.post("", response_model=LibraryDTO, status_code=201)
 async def create_library(
     payload: LibraryCreateDTO,
+    request: Request,
     context: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_db_session),
 ) -> LibraryDTO:
@@ -149,6 +156,7 @@ async def create_library(
     )
     db.add(library)
     await db.commit()
+    _sync_scheduler(request, library)
     stats = await library_service.library_stats(db, library.id)
     return library_to_dto(library, stats)
 
@@ -168,6 +176,7 @@ async def get_library(
 async def update_library(
     library_id: str,
     payload: LibraryUpdateDTO,
+    request: Request,
     context: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_db_session),
 ) -> LibraryDTO:
@@ -204,6 +213,7 @@ async def update_library(
         raise ValidationError("auto_threshold 必须 >= review_threshold")
 
     await db.commit()
+    _sync_scheduler(request, library)
     stats = await library_service.library_stats(db, library.id)
     return library_to_dto(library, stats)
 
@@ -211,12 +221,16 @@ async def update_library(
 @router.delete("/{library_id}", status_code=204)
 async def delete_library(
     library_id: str,
+    request: Request,
     context: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_db_session),
 ) -> Response:
     library = await _get_library(db, library_id)
     await db.delete(library)
     await db.commit()
+    scheduler = getattr(request.app.state, "scheduler", None)
+    if scheduler is not None:
+        scheduler.remove_library(library_id)
     return Response(status_code=204)
 
 
