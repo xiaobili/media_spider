@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,8 +26,15 @@ from app.db.models import (
 )
 from app.domain.enums import ChangeSetStatus, OpKind, OpStatus
 from app.pipeline.planner import OperationDraft, Planner
-from app.services import naming_service
+from app.services import gating_service, naming_service
 from app.services.endpoint_service import build_adapter
+
+
+def _operation_payload(operation: ChangeOp | OperationDraft) -> dict[str, Any]:
+    if isinstance(operation, OperationDraft):
+        return operation.payload
+    payload = operation.payload_json
+    return payload if isinstance(payload, dict) else {}
 
 
 def _stats(
@@ -36,14 +44,31 @@ def _stats(
     skipped_noop: int,
 ) -> dict[str, int]:
     pending = sum(1 for op in operations if op.status == OpStatus.PENDING.value)
+    auto = review = 0
+    for operation in operations:
+        gate = _operation_payload(operation).get("gate")
+        if gate == gating_service.GATE_AUTO:
+            auto += 1
+        elif gate in (gating_service.GATE_REVIEW, gating_service.GATE_SUSPECT):
+            review += 1
     return {
         "selected": pending,
         "items": items,
         "ops": len(operations),
         "skipped_noop": skipped_noop,
-        "auto": 0,
-        "review": pending,
+        "auto": auto,
+        "review": review,
     }
+
+
+def auto_operation_ids(operations: Sequence[ChangeOp]) -> list[str]:
+    """Pending operation ids selected for automatic application."""
+    return [
+        operation.id
+        for operation in operations
+        if operation.status == OpStatus.PENDING.value
+        and _operation_payload(operation).get("gate") == gating_service.GATE_AUTO
+    ]
 
 
 async def create_changeset(
@@ -89,6 +114,16 @@ async def create_changeset(
             )
         )
     ]
+
+    gates = gating_service.assign_gates(
+        operations,
+        apply_policy=library.apply_policy,
+        auto_threshold=library.auto_threshold,
+        review_threshold=library.review_threshold,
+    )
+    for operation, gate in zip(operations, gates, strict=True):
+        if gate is not None:
+            operation.payload["gate"] = gate
 
     pending = [op for op in operations if op.status == OpStatus.PENDING.value]
     failed = [op for op in operations if op.status == OpStatus.FAILED.value]
@@ -196,7 +231,10 @@ async def update_operation(
     enabled: bool | None = None,
 ) -> ChangeOp:
     changeset = await get_changeset(db, changeset_id)
-    if changeset.status != ChangeSetStatus.PLANNED.value:
+    if changeset.status not in (
+        ChangeSetStatus.PLANNED.value,
+        ChangeSetStatus.PARTIALLY_APPLIED.value,
+    ):
         raise AppError(
             code=ErrorCode.CHANGESET_STATE_INVALID,
             message="当前变更单状态不允许编辑操作",
@@ -204,6 +242,11 @@ async def update_operation(
     operation = await db.get(ChangeOp, operation_id)
     if operation is None or operation.changeset_id != changeset_id:
         raise NotFoundError("变更操作不存在")
+    if operation.status not in (OpStatus.PENDING.value, OpStatus.SKIPPED.value):
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="只能编辑待应用或已跳过的操作",
+        )
 
     library = await db.get(Library, changeset.library_id)
     if library is None:
@@ -238,6 +281,8 @@ async def update_operation(
     if not current_enabled:
         operation.status = OpStatus.SKIPPED.value
         operation.error = None
+        payload.pop("gate", None)
+        operation.payload_json = payload
     else:
         operation.status = OpStatus.PENDING.value
         operation.error = None
@@ -253,6 +298,15 @@ async def update_operation(
             await close_adapter(adapter)
         operation.status = result.status
         operation.error = result.error
+        if operation.status == OpStatus.PENDING.value:
+            [gate] = gating_service.assign_gates(
+                [result],
+                apply_policy=library.apply_policy,
+                auto_threshold=library.auto_threshold,
+                review_threshold=library.review_threshold,
+            )
+            payload["gate"] = gate
+        operation.payload_json = payload
 
     operations = await get_operations(db, changeset_id)
     items = int((changeset.stats_json or {}).get("items", 0))

@@ -5,6 +5,7 @@ from typing import Any, cast
 from app.api.schemas import (
     ApplyPolicyLiteral,
     ChangeOpDTO,
+    ChangeOpGateLiteral,
     ChangeOpKindLiteral,
     ChangeOpRoleLiteral,
     ChangeOpStatusLiteral,
@@ -82,6 +83,7 @@ def changeset_stats(raw: dict[str, Any] | None) -> ChangeSetStatsDTO:
 def change_op_to_dto(operation: ChangeOp) -> ChangeOpDTO:
     payload = operation.payload_json or {}
     reason = payload.get("reason")
+    gate = payload.get("gate")
     return ChangeOpDTO(
         id=operation.id,
         item_id=operation.item_id,
@@ -90,6 +92,9 @@ def change_op_to_dto(operation: ChangeOp) -> ChangeOpDTO:
         source_path=operation.source_path,
         target_path=operation.target_path,
         confidence=operation.confidence,
+        gate=cast(ChangeOpGateLiteral, gate)
+        if gate in {"auto", "review", "suspect"}
+        else None,
         reason=reason if isinstance(reason, str) else None,
         status=cast(ChangeOpStatusLiteral, operation.status),
         error=operation.error,

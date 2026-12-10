@@ -148,6 +148,22 @@
             ],
             "title": "Error"
           },
+          "gate": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "review",
+                  "suspect"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gate"
+          },
           "id": {
             "title": "Id",
             "type": "string"

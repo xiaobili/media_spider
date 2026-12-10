@@ -569,6 +569,7 @@ ChangeSetStatusLiteral = Literal[
 ]
 ChangeOpStatusLiteral = Literal["pending", "running", "applied", "failed", "skipped"]
 ChangeOpKindLiteral = Literal["mkdir", "rename", "move", "upload", "write_text"]
+ChangeOpGateLiteral = Literal["auto", "review", "suspect"]
 
 
 class ChangeSetStatsDTO(BaseModel):
@@ -588,6 +589,7 @@ class ChangeOpDTO(BaseModel):
     source_path: str | None
     target_path: str | None
     confidence: int | None
+    gate: ChangeOpGateLiteral | None = None
     reason: str | None
     status: ChangeOpStatusLiteral
     error: str | None
