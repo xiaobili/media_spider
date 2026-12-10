@@ -1,10 +1,13 @@
 """Change set planning and operation editing."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthContext, get_db_session, require_csrf, require_user
+from app.api.items import _counts_for_tops, _summary
 from app.api.mappers import (
     change_op_to_dto,
     changeset_summary_to_dto,
@@ -22,10 +25,27 @@ from app.api.schemas import (
     PageDTO,
 )
 from app.core.errors import AppError, ErrorCode, ValidationError
-from app.db.models import ChangeSet
-from app.services import changeset_service
+from app.db.models import ChangeSet, Library
+from app.services import changeset_service, item_service
 
 router = APIRouter(prefix="/api/changesets", tags=["changesets"])
+
+
+async def _to_dto(
+    db: AsyncSession, changeset: ChangeSet, operations: list[Any]
+) -> ChangeSetDTO:
+    library = await db.get(Library, changeset.library_id)
+    if library is None:
+        return changeset_to_dto(changeset, operations)
+    related = await item_service.collect_related_items(
+        db, [operation.item_id for operation in operations if operation.item_id]
+    )
+    counts = await _counts_for_tops(db, related)
+    return changeset_to_dto(
+        changeset,
+        operations,
+        [_summary(item, library, counts) for item in related],
+    )
 
 
 @router.post("", response_model=ChangeSetDTO, status_code=201)
@@ -54,7 +74,7 @@ async def create_changeset(
                 pass
             else:
                 manager.start_apply(changeset.id, auto_ids)
-    return changeset_to_dto(changeset, operations)
+    return await _to_dto(db, changeset, operations)
 
 
 @router.get("", response_model=PageDTO[ChangeSetSummaryDTO])
@@ -102,7 +122,7 @@ async def get_changeset(
 ) -> ChangeSetDTO:
     changeset = await changeset_service.get_changeset(db, changeset_id)
     operations = await changeset_service.get_operations(db, changeset.id)
-    return changeset_to_dto(changeset, operations)
+    return await _to_dto(db, changeset, operations)
 
 
 @router.patch(

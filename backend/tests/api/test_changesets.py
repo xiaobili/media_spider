@@ -98,6 +98,77 @@ def _insert_episode(db_path, library_id: str) -> str:
     return item_id
 
 
+def _insert_tree(db_path, library_id: str) -> dict[str, str]:
+    now = utc_now_iso()
+    tv = new_id("item_")
+    season = new_id("item_")
+    episode = new_id("item_")
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.execute(
+            "INSERT INTO media_items (id, library_id, parent_id, kind, source_path, "
+            "parsed_title, year, season, episode_start, episode_end, fingerprint, status, "
+            "confidence, match_provider, match_id, metadata_json, created_at, updated_at) "
+            "VALUES (?, ?, NULL, 'tv', '/Show', '剧集', 2026, NULL, NULL, NULL, NULL, "
+            "'planned', 90, 'tmdb', '1', '{\"title\":\"剧集\"}', ?, ?)",
+            (tv, library_id, now, now),
+        )
+        connection.execute(
+            "INSERT INTO media_items (id, library_id, parent_id, kind, source_path, "
+            "parsed_title, year, season, episode_start, episode_end, fingerprint, status, "
+            "confidence, match_provider, match_id, metadata_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'season', '/Show/Season 01', NULL, NULL, 1, NULL, NULL, "
+            "NULL, 'planned', NULL, NULL, NULL, '{}', ?, ?)",
+            (season, library_id, tv, now, now),
+        )
+        connection.execute(
+            "INSERT INTO media_items (id, library_id, parent_id, kind, source_path, "
+            "parsed_title, year, season, episode_start, episode_end, fingerprint, status, "
+            "confidence, match_provider, match_id, metadata_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'episode', '/Show/Season 01/e01.mkv', NULL, NULL, 1, 1, 1, "
+            "NULL, 'planned', NULL, NULL, NULL, '{}', ?, ?)",
+            (episode, library_id, season, now, now),
+        )
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, "
+            "created_at) VALUES ('cs_tree', ?, 'planned', 'review_all', '{}', ?)",
+            (library_id, now),
+        )
+        for op_id, item_id, target in (
+            ("op_tv", tv, "/Show"),
+            ("op_episode", episode, "/Show/Season 01/e01.mkv"),
+        ):
+            connection.execute(
+                "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+                "source_path, target_path, payload_json, confidence, status, "
+                "created_at, updated_at) VALUES (?, 'cs_tree', ?, 'move', 'video', "
+                "'/src.mkv', ?, '{}', 90, 'pending', ?, ?)",
+                (op_id, item_id, target, now, now),
+            )
+        connection.commit()
+    finally:
+        connection.close()
+    return {"tv": tv, "season": season, "episode": episode}
+
+
+def test_changeset_includes_item_summaries_and_ancestors(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings,
+    library: dict[str, str],
+) -> None:
+    ids = _insert_tree(settings.db_path, library["library_id"])
+
+    response = client.get("/api/changesets/cs_tree", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    items = {item["id"]: item for item in response.json()["items"]}
+    assert set(ids.values()) <= set(items)
+    assert items[ids["episode"]]["parent_id"] == ids["season"]
+    assert items[ids["tv"]]["season_count"] == 1
+    assert items[ids["tv"]]["episode_count"] == 1
+
+
 def _plan(
     client: TestClient,
     headers: dict[str, str],

@@ -13,6 +13,7 @@ from app.api.schemas import (
     ChangeSetStatsDTO,
     ChangeSetStatusLiteral,
     ChangeSetSummaryDTO,
+    ItemSummaryDTO,
     RunAcceptedDTO,
     RunDTO,
     RunKindLiteral,
@@ -117,10 +118,13 @@ def changeset_summary_to_dto(changeset: ChangeSet) -> ChangeSetSummaryDTO:
 
 
 def changeset_to_dto(
-    changeset: ChangeSet, operations: list[ChangeOp]
+    changeset: ChangeSet,
+    operations: list[ChangeOp],
+    items: list[ItemSummaryDTO] | None = None,
 ) -> ChangeSetDTO:
     summary = changeset_summary_to_dto(changeset)
     return ChangeSetDTO(
         **summary.model_dump(),
         operations=[change_op_to_dto(operation) for operation in operations],
+        items=list(items or []),
     )

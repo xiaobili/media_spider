@@ -688,6 +688,7 @@ class ChangeSetSummaryDTO(BaseModel):
 
 class ChangeSetDTO(ChangeSetSummaryDTO):
     operations: list[ChangeOpDTO]
+    items: list[ItemSummaryDTO] = Field(default_factory=list)
 
 
 class ChangeSetAckDTO(BaseModel):
