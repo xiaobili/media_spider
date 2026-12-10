@@ -2928,14 +2928,20 @@
             "type": "string"
           },
           "metadata_target": {
-            "default": "both",
-            "enum": [
-              "source",
-              "mirror",
-              "both"
+            "anyOf": [
+              {
+                "enum": [
+                  "source",
+                  "mirror",
+                  "both"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Metadata Target",
-            "type": "string"
+            "title": "Metadata Target"
           },
           "mirror": {
             "anyOf": [

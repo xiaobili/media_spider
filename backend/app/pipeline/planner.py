@@ -19,6 +19,8 @@ from app.domain.naming import (
     render_with_fallback,
     sanitize_variable,
 )
+from app.pipeline import nfo as nfo_gen
+from app.pipeline import strm as strm_gen
 from app.pipeline.parser import parse_file, season_dir_index
 
 EXCLUDED_STATUSES = {"missing", "ignored", "rejected"}
@@ -133,6 +135,64 @@ class Planner:
             payload["item_status"] = item_status
         return payload
 
+    def _metadata_payload(
+        self,
+        reason: str,
+        target: dict[str, Any],
+        *,
+        content: str | None = None,
+        source_url: str | None = None,
+        url_strategy: str | None = None,
+    ) -> dict[str, Any]:
+        """Build a payload for a generated metadata op (NFO/poster/STRM).
+
+        ``target`` names the endpoint/root the artifact is written to. Unlike
+        rename/move there is no source file on the adapter, so ``source`` still
+        points at the library context for traceability.
+        """
+        payload = self._payload(reason)
+        payload["target"] = target
+        if content is not None:
+            payload["content"] = content
+        if source_url is not None:
+            payload["source_url"] = source_url
+        if url_strategy is not None:
+            payload["url_strategy"] = url_strategy
+        return payload
+
+    def _strm_options(self) -> dict[str, Any]:
+        options = self.library.strm_options_json
+        return options if isinstance(options, dict) else {}
+
+    def _source_target_context(self) -> dict[str, Any]:
+        return {
+            "endpoint_id": self.endpoint.id,
+            "root_path": self.library.root_path,
+        }
+
+    @staticmethod
+    def _endpoint_root_context(config: dict[str, Any]) -> dict[str, Any] | None:
+        endpoint_id = config.get("endpoint_id")
+        root_path = config.get("root_path")
+        if not endpoint_id or not root_path:
+            return None
+        return {"endpoint_id": endpoint_id, "root_path": root_path}
+
+    def _metadata_targets(self) -> list[dict[str, Any]]:
+        """Resolve metadata_target into the list of target endpoint contexts."""
+        options = self._strm_options()
+        mode = options.get("metadata_target")
+        if mode not in {"source", "mirror", "both"}:
+            return []
+        targets: list[dict[str, Any]] = []
+        if mode in {"source", "both"}:
+            targets.append(self._source_target_context())
+        if mode in {"mirror", "both"}:
+            mirror = self._endpoint_root_context(options.get("mirror") or {})
+            if mirror is not None:
+                targets.append(mirror)
+        return targets
+
     async def plan(self, item_ids: Sequence[str] | None) -> PlanDraft:
         items = list(
             await self.db.scalars(
@@ -164,6 +224,7 @@ class Planner:
         target_dirs: dict[str, str] = {}
         dir_owner: dict[str, str] = {}
         file_ops: list[OperationDraft] = []
+        leaf_records: list[tuple[MediaItem, MediaItem, str]] = []
 
         for top in tops:
             leaves = self._leaves(top, by_parent)
@@ -188,6 +249,7 @@ class Planner:
                     DEFAULT_TEMPLATES[template_media_type],
                     context,
                 )
+                leaf_records.append((top, leaf, target_video))
                 if warning:
                     draft.warnings.append(f"{video.path}: {warning}")
                 reason = "按命名模板整理"
@@ -289,9 +351,207 @@ class Planner:
             )
         )
 
+        metadata_ops, foreign_dirs = self._metadata_ops(tops, leaf_records, by_id)
+
         mkdir_ops = await self._mkdir_ops(file_ops, dir_owner, draft)
-        draft.operations = mkdir_ops + file_ops
+        mkdir_ops.extend(self._foreign_mkdir_ops(foreign_dirs))
+        draft.operations = mkdir_ops + file_ops + metadata_ops
         return draft
+
+    def _metadata_ops(
+        self,
+        tops: Sequence[MediaItem],
+        leaf_records: Sequence[tuple[MediaItem, MediaItem, str]],
+        by_id: dict[str, MediaItem],
+    ) -> tuple[list[OperationDraft], set[tuple[str, str, str]]]:
+        """Generate NFO / poster / STRM ops per library.strm_options_json.
+
+        Returns the metadata ops plus the set of foreign (mirror/strm) target
+        directories that need a deduped mkdir, keyed by
+        ``(endpoint_id, root_path, dir_path)`` so identical dirs across leaves
+        collapse to a single op.
+        """
+        operations: list[OperationDraft] = []
+        foreign_dirs: set[tuple[str, str, str]] = set()
+        options = self._strm_options()
+        metadata_targets = self._metadata_targets()
+        source_context = self._source_target_context()
+
+        def emit(
+            *,
+            item_id: str,
+            role: str,
+            logical_path: str,
+            reason: str,
+            content: str | None = None,
+            source_url: str | None = None,
+            targets: Sequence[dict[str, Any]],
+            url_strategy: str | None = None,
+        ) -> None:
+            for target in targets:
+                if target != source_context:
+                    foreign_dirs.add(
+                        (target["endpoint_id"], target["root_path"], _dirname(logical_path))
+                    )
+                kind = OpKind.UPLOAD.value if source_url is not None else OpKind.WRITE_TEXT.value
+                operations.append(
+                    OperationDraft(
+                        kind=kind,
+                        item_id=item_id,
+                        role=role,
+                        source_path=None,
+                        target_path=logical_path,
+                        payload=self._metadata_payload(
+                            reason,
+                            target,
+                            content=content,
+                            source_url=source_url,
+                            url_strategy=url_strategy,
+                        ),
+                        reason=reason,
+                    )
+                )
+
+        if metadata_targets:
+            seen_containers: set[str] = set()
+            for top, leaf, target_video in leaf_records:
+                target_video_dir = _dirname(target_video)
+                target_video_stem = _stem(target_video)
+                is_movie = top.kind == ItemKind.MOVIE.value
+                top_metadata = top.metadata_json or {}
+
+                # leaf-level NFO (movie.nfo / <episode>.nfo)
+                if is_movie:
+                    nfo_content = nfo_gen.movie_nfo(top_metadata)
+                    nfo_path = join_logical_path(target_video_dir, "movie.nfo")
+                    role = "movie_nfo"
+                else:
+                    nfo_content = nfo_gen.episode_nfo(leaf.metadata_json or {})
+                    nfo_path = join_logical_path(
+                        target_video_dir, target_video_stem + ".nfo"
+                    )
+                    role = "episode_nfo"
+                emit(
+                    item_id=leaf.id,
+                    role=role,
+                    logical_path=nfo_path,
+                    reason="生成 NFO",
+                    content=nfo_content,
+                    targets=metadata_targets,
+                )
+
+                # container NFOs (tvshow.nfo once per show, season.nfo once per season)
+                if not is_movie:
+                    if top.id not in seen_containers:
+                        seen_containers.add(top.id)
+                        show_dir = self._show_dir(target_video)
+                        emit(
+                            item_id=top.id,
+                            role="tvshow_nfo",
+                            logical_path=join_logical_path(show_dir, "tvshow.nfo"),
+                            reason="生成 NFO",
+                            content=nfo_gen.tvshow_nfo(top_metadata),
+                            targets=metadata_targets,
+                        )
+                        poster_url = top_metadata.get("poster_url")
+                        if poster_url:
+                            emit(
+                                item_id=top.id,
+                                role="poster",
+                                logical_path=join_logical_path(show_dir, "poster.jpg"),
+                                reason="上传海报",
+                                source_url=poster_url,
+                                targets=metadata_targets,
+                            )
+                    season = by_id.get(leaf.parent_id) if leaf.parent_id else None
+                    if (
+                        season is not None
+                        and season.kind == ItemKind.SEASON.value
+                        and season.id not in seen_containers
+                    ):
+                        seen_containers.add(season.id)
+                        emit(
+                            item_id=season.id,
+                            role="nfo",
+                            logical_path=join_logical_path(target_video_dir, "season.nfo"),
+                            reason="生成 NFO",
+                            content=nfo_gen.season_nfo(
+                                season.season if season.season is not None else 1,
+                                (season.metadata_json or {}).get("title"),
+                            ),
+                            targets=metadata_targets,
+                        )
+
+                # movie-level poster
+                if is_movie:
+                    poster_url = top_metadata.get("poster_url")
+                    if poster_url:
+                        emit(
+                            item_id=top.id,
+                            role="poster",
+                            logical_path=join_logical_path(target_video_dir, "poster.jpg"),
+                            reason="上传海报",
+                            source_url=poster_url,
+                            targets=metadata_targets,
+                        )
+
+        # STRM per strm_targets (independent of metadata_target)
+        strm_targets = [
+            ctx
+            for cfg in options.get("strm_targets") or []
+            if (ctx := self._endpoint_root_context(cfg)) is not None
+        ]
+        if strm_targets:
+            url_strategy = options.get("url_strategy") or "resolver"
+            template = options.get("content_template")
+            for _top, leaf, target_video in leaf_records:
+                playback_url = self._playback_reference(target_video, url_strategy)
+                content = strm_gen.render_strm_content(playback_url, template)
+                emit(
+                    item_id=leaf.id,
+                    role="strm",
+                    logical_path=strm_gen.strm_filename(target_video),
+                    reason="生成 STRM",
+                    content=content,
+                    targets=strm_targets,
+                    url_strategy=url_strategy,
+                )
+
+        return operations, foreign_dirs
+
+    def _playback_reference(self, target_video: str, url_strategy: str) -> str:
+        """Logical playback reference baked into STRM content at plan time.
+
+        For ``resolver`` the real token is minted at apply time (Task 4); here
+        we write a stable logical reference ``/api/stream/{endpoint}/{path}``.
+        For ``direct`` the URL cannot be resolved at plan time, so we emit the
+        same logical reference and mark ``url_strategy=direct`` in the payload
+        for the executor to resolve.
+        """
+        logical_path = normalize_logical_path(target_video).lstrip("/")
+        return f"/api/stream/{self.endpoint.id}/{logical_path}"
+
+    def _foreign_mkdir_ops(
+        self, foreign_dirs: set[tuple[str, str, str]]
+    ) -> list[OperationDraft]:
+        """One mkdir per foreign (mirror/strm) target directory, deduped."""
+        operations: list[OperationDraft] = []
+        for endpoint_id, root_path, directory in sorted(foreign_dirs):
+            if directory == "/":
+                continue
+            target = {"endpoint_id": endpoint_id, "root_path": root_path}
+            operations.append(
+                OperationDraft(
+                    kind=OpKind.MKDIR.value,
+                    item_id=None,
+                    role=None,
+                    source_path=None,
+                    target_path=directory,
+                    payload=self._metadata_payload("创建目标目录", target),
+                    reason="创建目标目录",
+                )
+            )
+        return operations
 
     def template_for(self, media_type: MediaType) -> str:
         if media_type == MediaType.MOVIE and self.media_type != MediaType.MOVIE:
@@ -578,6 +838,32 @@ class Planner:
                 return replace(op, status="failed", error=f"端点不可用: {exc}")
             if info is not None:
                 return replace(op, status="skipped", error=None)
+            return op
+
+        if op.kind in {OpKind.WRITE_TEXT.value, OpKind.UPLOAD.value}:
+            capability = (
+                capabilities.write_text
+                if op.kind == OpKind.WRITE_TEXT.value
+                else capabilities.upload
+            )
+            if not capability:
+                return replace(op, status="failed", error=f"端点不支持 {op.kind}")
+            if op.kind == OpKind.WRITE_TEXT.value:
+                content = op.payload.get("content")
+                if not isinstance(content, str):
+                    return replace(op, status="failed", error="write_text 缺少 content")
+                try:
+                    target_path = self._adapter_path(op.target_path)
+                    target_info = await self.adapter.stat(target_path)
+                    existing = (
+                        await self.adapter.read_bytes(target_path, len(content.encode()) + 1)
+                        if target_info is not None
+                        else None
+                    )
+                except OSError as exc:
+                    return replace(op, status="failed", error=f"端点不可用: {exc}")
+                if existing == content.encode("utf-8"):
+                    return replace(op, status="skipped", error=None)
             return op
 
         if op.source_path is None:

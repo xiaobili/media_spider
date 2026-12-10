@@ -205,7 +205,7 @@ class EndpointRootDTO(BaseModel):
 class StrmOptionsDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    metadata_target: MetadataTargetLiteral = "both"
+    metadata_target: MetadataTargetLiteral | None = None
     mirror: EndpointRootDTO | None = None
     strm_targets: list[EndpointRootDTO] = Field(default_factory=list)
     url_strategy: UrlStrategyLiteral = "resolver"
