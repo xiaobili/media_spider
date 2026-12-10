@@ -104,17 +104,34 @@ class Planner:
             self.endpoint.root_path, self.library.root_path, logical_path
         )
 
-    def _payload(self, reason: str) -> dict[str, Any]:
+    def _payload(
+        self,
+        reason: str,
+        *,
+        file_id: str | None = None,
+        size: int | None = None,
+        mtime_ms: int | None = None,
+        item_status: str | None = None,
+    ) -> dict[str, Any]:
         context = {
             "endpoint_id": self.endpoint.id,
             "root_path": self.library.root_path,
         }
-        return {
+        payload: dict[str, Any] = {
             "source": context,
             "target": context,
             "backup": "if_exists",
             "reason": reason,
         }
+        if file_id is not None:
+            payload["source_file_id"] = file_id
+        if size is not None:
+            payload["source_size"] = size
+        if mtime_ms is not None:
+            payload["source_mtime_ms"] = mtime_ms
+        if item_status is not None:
+            payload["item_status"] = item_status
+        return payload
 
     async def plan(self, item_ids: Sequence[str] | None) -> PlanDraft:
         items = list(
@@ -196,7 +213,13 @@ class Planner:
                             role="video",
                             source_path=video_file.path,
                             target_path=resolved,
-                            payload=self._payload(reason),
+                            payload=self._payload(
+                                reason,
+                                file_id=video_file.id,
+                                size=video_file.size,
+                                mtime_ms=video_file.mtime_ms,
+                                item_status=leaf.status,
+                            ),
                             confidence=top.confidence,
                             reason=reason,
                             source_file_id=video_file.id,
@@ -244,7 +267,13 @@ class Planner:
                             role=media_file.role,
                             source_path=media_file.path,
                             target_path=resolved,
-                            payload=self._payload("跟随视频重命名"),
+                            payload=self._payload(
+                                "跟随视频重命名",
+                                file_id=media_file.id,
+                                size=media_file.size,
+                                mtime_ms=media_file.mtime_ms,
+                                item_status=leaf.status,
+                            ),
                             confidence=top.confidence,
                             reason="跟随视频重命名",
                             source_file_id=media_file.id,
@@ -462,7 +491,13 @@ class Planner:
                             role=media_file.role,
                             source_path=media_file.path,
                             target_path=resolved,
-                            payload=self._payload("随条目目录整理"),
+                            payload=self._payload(
+                                "随条目目录整理",
+                                file_id=media_file.id,
+                                size=media_file.size,
+                                mtime_ms=media_file.mtime_ms,
+                                item_status=container.status,
+                            ),
                             confidence=top.confidence,
                             reason="随条目目录整理",
                             source_file_id=media_file.id,

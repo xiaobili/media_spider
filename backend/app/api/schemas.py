@@ -603,6 +603,12 @@ class ChangeSetCreateDTO(BaseModel):
     item_ids: list[str] | None = None
 
 
+class ChangeSetActionsDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op_ids: list[str] | None = None
+
+
 class ChangeOpUpdateDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

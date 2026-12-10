@@ -122,6 +122,12 @@ class LocalEndpoint:
     async def mkdir(self, path: str) -> None:
         await asyncio.to_thread(self._mkdir_sync, path)
 
+    def _rmdir_sync(self, path: str) -> None:
+        self._fs_path(path).rmdir()
+
+    async def rmdir(self, path: str) -> None:
+        await asyncio.to_thread(self._rmdir_sync, path)
+
     def _rename_sync(self, source: str, target: str) -> None:
         source_path = self._fs_path(source)
         target_path = self._fs_path(target)
@@ -154,7 +160,9 @@ class LocalEndpoint:
             Path(temporary).unlink(missing_ok=True)
             raise
 
-    async def upload(self, local_path: Path, target: str) -> None:
+    async def upload(
+        self, local_path: Path, target: str, *, overwrite: bool = False
+    ) -> None:
         await asyncio.to_thread(self._atomic_copy, local_path, target)
 
     def _write_text_sync(self, target: str, content: str) -> None:
@@ -173,7 +181,9 @@ class LocalEndpoint:
             Path(temporary).unlink(missing_ok=True)
             raise
 
-    async def write_text(self, target: str, content: str) -> None:
+    async def write_text(
+        self, target: str, content: str, *, overwrite: bool = False
+    ) -> None:
         await asyncio.to_thread(self._write_text_sync, target, content)
 
     def _delete_sync(self, path: str) -> None:

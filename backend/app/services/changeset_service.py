@@ -3,9 +3,10 @@
 from collections.abc import Sequence
 from dataclasses import replace
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.base import close_adapter
 from app.core.errors import (
     AppError,
     ErrorCode,
@@ -14,7 +15,14 @@ from app.core.errors import (
     ValidationError,
 )
 from app.core.paths import normalize_logical_path
-from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile
+from app.db.models import (
+    ChangeOp,
+    ChangeSet,
+    Endpoint,
+    Library,
+    MediaFile,
+    Run,
+)
 from app.domain.enums import ChangeSetStatus, OpKind, OpStatus
 from app.pipeline.planner import OperationDraft, Planner
 from app.services import naming_service
@@ -50,9 +58,12 @@ async def create_changeset(
 
     template = await naming_service.resolve_template(db, library)
     adapter = build_adapter(endpoint)
-    planner = Planner(db, library, endpoint, adapter, template)
-    draft = await planner.plan(item_ids)
-    operations = await planner.preflight(draft.operations)
+    try:
+        planner = Planner(db, library, endpoint, adapter, template)
+        draft = await planner.plan(item_ids)
+        operations = await planner.preflight(draft.operations)
+    finally:
+        await close_adapter(adapter)
 
     pending_file_targets = {
         op.target_path
@@ -225,10 +236,15 @@ async def update_operation(
         operation.status = OpStatus.PENDING.value
         operation.error = None
         adapter = build_adapter(endpoint)
-        planner = Planner(db, library, endpoint, adapter, "")
-        draft = await _operation_draft(db, operation)
-        checked = await planner.preflight([replace(draft, status=OpStatus.PENDING.value)])
-        result = checked[0]
+        try:
+            planner = Planner(db, library, endpoint, adapter, "")
+            draft = await _operation_draft(db, operation)
+            checked = await planner.preflight(
+                [replace(draft, status=OpStatus.PENDING.value)]
+            )
+            result = checked[0]
+        finally:
+            await close_adapter(adapter)
         operation.status = result.status
         operation.error = result.error
 
@@ -238,3 +254,125 @@ async def update_operation(
     changeset.stats_json = _stats(operations, items=items, skipped_noop=skipped_noop)
     await db.commit()
     return operation
+
+
+async def recover_interrupted_changesets(db: AsyncSession) -> int:
+    changesets = list(
+        await db.scalars(
+            select(ChangeSet).where(ChangeSet.status == ChangeSetStatus.APPLYING.value)
+        )
+    )
+    for changeset in changesets:
+        changeset.status = ChangeSetStatus.PARTIALLY_APPLIED.value
+    operations = list(
+        await db.scalars(
+            select(ChangeOp).where(ChangeOp.status == OpStatus.RUNNING.value)
+        )
+    )
+    for operation in operations:
+        payload = dict(operation.payload_json or {})
+        action = payload.pop("action", None)
+        operation.payload_json = payload
+        if action == "undo":
+            operation.status = OpStatus.APPLIED.value
+            operation.error = "撤销被中断，可重试"
+        else:
+            operation.status = OpStatus.PENDING.value
+            operation.error = None
+    if changesets or operations:
+        await db.commit()
+    return len(changesets)
+
+
+async def _ensure_library_free(
+    db: AsyncSession, library_id: str, changeset_id: str
+) -> None:
+    active_run = await db.scalar(
+        select(func.count())
+        .select_from(Run)
+        .where(
+            Run.library_id == library_id,
+            Run.status.in_(["queued", "running"]),
+        )
+    )
+    if active_run:
+        raise AppError(
+            code=ErrorCode.LIBRARY_BUSY, message="同一媒体库有运行中的识别任务"
+        )
+    applying = await db.scalar(
+        select(ChangeSet).where(
+            ChangeSet.library_id == library_id,
+            ChangeSet.status == ChangeSetStatus.APPLYING.value,
+            ChangeSet.id != changeset_id,
+        )
+    )
+    if applying is not None:
+        raise AppError(
+            code=ErrorCode.LIBRARY_BUSY, message="同一媒体库正在应用另一个变更单"
+        )
+
+
+async def begin_apply(
+    db: AsyncSession,
+    *,
+    changeset_id: str,
+    op_ids: Sequence[str] | None = None,
+) -> ChangeSet:
+    changeset = await get_changeset(db, changeset_id)
+    if changeset.status not in (
+        ChangeSetStatus.PLANNED.value,
+        ChangeSetStatus.PARTIALLY_APPLIED.value,
+    ):
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="当前变更单状态不允许应用",
+        )
+    await _ensure_library_free(db, changeset.library_id, changeset.id)
+    statement = select(func.count()).select_from(ChangeOp).where(
+        ChangeOp.changeset_id == changeset.id,
+        ChangeOp.status == OpStatus.PENDING.value,
+    )
+    if op_ids:
+        statement = statement.where(ChangeOp.id.in_(list(op_ids)))
+    pending = await db.scalar(statement)
+    if not pending:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="没有可应用的操作",
+        )
+    changeset.status = ChangeSetStatus.APPLYING.value
+    await db.commit()
+    return changeset
+
+
+async def begin_undo(
+    db: AsyncSession,
+    *,
+    changeset_id: str,
+    op_ids: Sequence[str] | None = None,
+) -> ChangeSet:
+    changeset = await get_changeset(db, changeset_id)
+    if changeset.status not in (
+        ChangeSetStatus.APPLIED.value,
+        ChangeSetStatus.PARTIALLY_APPLIED.value,
+    ):
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="当前变更单状态不允许撤销",
+        )
+    await _ensure_library_free(db, changeset.library_id, changeset.id)
+    statement = select(func.count()).select_from(ChangeOp).where(
+        ChangeOp.changeset_id == changeset.id,
+        ChangeOp.status == OpStatus.APPLIED.value,
+    )
+    if op_ids:
+        statement = statement.where(ChangeOp.id.in_(list(op_ids)))
+    applied = await db.scalar(statement)
+    if not applied:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="没有可撤销的操作",
+        )
+    changeset.status = ChangeSetStatus.APPLYING.value
+    await db.commit()
+    return changeset

@@ -1,6 +1,6 @@
 """Change set planning and operation editing."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,13 +13,15 @@ from app.api.mappers import (
 from app.api.schemas import (
     ChangeOpDTO,
     ChangeOpUpdateDTO,
+    ChangeSetAckDTO,
+    ChangeSetActionsDTO,
     ChangeSetCreateDTO,
     ChangeSetDTO,
     ChangeSetStatusLiteral,
     ChangeSetSummaryDTO,
     PageDTO,
 )
-from app.core.errors import ValidationError
+from app.core.errors import AppError, ErrorCode, ValidationError
 from app.db.models import ChangeSet
 from app.services import changeset_service
 
@@ -109,3 +111,41 @@ async def update_operation(
         enabled=payload.enabled if "enabled" in fields else None,
     )
     return change_op_to_dto(operation)
+
+
+@router.post("/{changeset_id}/apply", response_model=ChangeSetAckDTO, status_code=202)
+async def apply_changeset(
+    changeset_id: str,
+    request: Request,
+    payload: ChangeSetActionsDTO | None = None,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChangeSetAckDTO:
+    op_ids = payload.op_ids if payload is not None else None
+    changeset = await changeset_service.begin_apply(
+        db, changeset_id=changeset_id, op_ids=op_ids
+    )
+    manager = request.app.state.apply_manager
+    if manager is None:
+        raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
+    manager.start_apply(changeset.id, op_ids)
+    return ChangeSetAckDTO(id=changeset.id, status="applying")
+
+
+@router.post("/{changeset_id}/undo", response_model=ChangeSetAckDTO, status_code=202)
+async def undo_changeset(
+    changeset_id: str,
+    request: Request,
+    payload: ChangeSetActionsDTO | None = None,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> ChangeSetAckDTO:
+    op_ids = payload.op_ids if payload is not None else None
+    changeset = await changeset_service.begin_undo(
+        db, changeset_id=changeset_id, op_ids=op_ids
+    )
+    manager = request.app.state.apply_manager
+    if manager is None:
+        raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
+    manager.start_undo(changeset.id, op_ids)
+    return ChangeSetAckDTO(id=changeset.id, status="undoing")

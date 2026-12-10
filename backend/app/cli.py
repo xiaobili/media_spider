@@ -13,11 +13,13 @@ from app.core.config import Settings
 from app.core.crypto import SecretCipher, load_or_create_secret_key
 from app.core.errors import AppError
 from app.core.paths import normalize_logical_path
+from app.core.secrets import set_secret_key
 from app.db.migrate import upgrade_to_head
-from app.db.models import Endpoint, Library, ProviderConfig, Run
+from app.db.models import ChangeSet, Endpoint, Library, ProviderConfig, Run
 from app.db.session import Database
 from app.services import changeset_service
 from app.services.run_service import TERMINAL_STATUSES, create_run
+from app.workers.apply_manager import ApplyManager
 from app.workers.runner import Runner
 
 app = typer.Typer(no_args_is_help=True, help="MediaSpider backend CLI")
@@ -48,6 +50,7 @@ def _settings() -> Settings:
 
 async def _prepare(settings: Settings) -> tuple[Database, str]:
     secret = load_or_create_secret_key(settings.data_dir, settings.secret_key_value)
+    set_secret_key(secret)
     await asyncio.to_thread(upgrade_to_head, settings.database_url)
     database = Database(settings.database_url, settings.db_busy_timeout_ms)
     return database, secret
@@ -64,10 +67,27 @@ def endpoint_add(
     base_url: str = typer.Option(..., help="Local mount point or OpenList base URL"),
     kind: str = typer.Option("local", help="local or openlist"),
     root_path: str = typer.Option("/", help="Endpoint-internal root path"),
+    token: str | None = typer.Option(None, help="OpenList API token"),
+    username: str | None = typer.Option(None, help="OpenList username"),
+    password: str | None = typer.Option(None, help="OpenList password"),
+    consistency_timeout: float = typer.Option(
+        45.0, help="OpenList get/list consistency timeout (seconds)"
+    ),
 ) -> None:
     """Create a media endpoint."""
     try:
-        result = asyncio.run(_endpoint_add(name, base_url, kind, root_path))
+        result = asyncio.run(
+            _endpoint_add(
+                name,
+                base_url,
+                kind,
+                root_path,
+                token,
+                username,
+                password,
+                consistency_timeout,
+            )
+        )
     except AppError as exc:
         _abort(exc)
     except ValueError as exc:
@@ -77,12 +97,19 @@ def endpoint_add(
 
 
 async def _endpoint_add(
-    name: str, base_url: str, kind: str, root_path: str
+    name: str,
+    base_url: str,
+    kind: str,
+    root_path: str,
+    token: str | None,
+    username: str | None,
+    password: str | None,
+    consistency_timeout: float,
 ) -> dict[str, Any]:
     if kind not in {"local", "openlist"}:
         raise ValueError("kind must be local or openlist")
     settings = _settings()
-    database, _ = await _prepare(settings)
+    database, secret = await _prepare(settings)
     try:
         async with database.session_factory() as db:
             endpoint = Endpoint(
@@ -91,6 +118,21 @@ async def _endpoint_add(
                 base_url=base_url,
                 root_path=normalize_logical_path(root_path),
             )
+            credentials: dict[str, Any] = {
+                key: value
+                for key, value in {
+                    "token": token,
+                    "username": username,
+                    "password": password,
+                }.items()
+                if value
+            }
+            if kind == "openlist" and consistency_timeout > 0:
+                credentials["consistency_timeout"] = consistency_timeout
+            if credentials:
+                endpoint.credentials_enc = SecretCipher(secret).encrypt(
+                    json.dumps(credentials, ensure_ascii=False, sort_keys=True)
+                )
             db.add(endpoint)
             try:
                 await db.commit()
@@ -260,6 +302,86 @@ async def _plan_command(
                 ],
             }
     finally:
+        await database.dispose()
+
+
+@app.command()
+def apply(
+    changeset: str = typer.Option(..., help="Change set id"),
+    ops: str | None = typer.Option(None, help="Comma separated operation ids"),
+) -> None:
+    """Apply a planned change set."""
+    op_ids = [item.strip() for item in ops.split(",") if item.strip()] if ops else None
+    try:
+        result = asyncio.run(_execute_changeset(changeset, op_ids, undo=False))
+    except AppError as exc:
+        _abort(exc)
+    typer.echo(json.dumps(result, ensure_ascii=False))
+    if result["status"] not in {"applied", "partially_applied"}:
+        raise typer.Exit(1)
+
+
+@app.command()
+def undo(
+    changeset: str = typer.Option(..., help="Change set id"),
+    ops: str | None = typer.Option(None, help="Comma separated operation ids"),
+) -> None:
+    """Undo an applied change set."""
+    op_ids = [item.strip() for item in ops.split(",") if item.strip()] if ops else None
+    try:
+        result = asyncio.run(_execute_changeset(changeset, op_ids, undo=True))
+    except AppError as exc:
+        _abort(exc)
+    typer.echo(json.dumps(result, ensure_ascii=False))
+    if result["status"] != "undone":
+        raise typer.Exit(1)
+
+
+async def _execute_changeset(
+    changeset_id: str, op_ids: list[str] | None, *, undo: bool
+) -> dict[str, Any]:
+    settings = _settings()
+    database, _ = await _prepare(settings)
+    manager = ApplyManager(database, settings)
+    try:
+        async with database.session_factory() as db:
+            if undo:
+                await changeset_service.begin_undo(
+                    db, changeset_id=changeset_id, op_ids=op_ids
+                )
+            else:
+                await changeset_service.begin_apply(
+                    db, changeset_id=changeset_id, op_ids=op_ids
+                )
+        if undo:
+            manager.start_undo(changeset_id, op_ids)
+        else:
+            manager.start_apply(changeset_id, op_ids)
+        while True:
+            async with database.session_factory() as db:
+                changeset = await db.get(ChangeSet, changeset_id)
+            if changeset is None:
+                raise ValueError("变更单不存在")
+            if changeset.status not in {"applying", "undoing"}:
+                break
+            await asyncio.sleep(0.05)
+        async with database.session_factory() as db:
+            operations = await changeset_service.get_operations(db, changeset_id)
+        return {
+            "id": changeset.id,
+            "status": changeset.status,
+            "operations": [
+                {
+                    "id": operation.id,
+                    "kind": operation.kind,
+                    "status": operation.status,
+                    "error": operation.error,
+                }
+                for operation in operations
+            ],
+        }
+    finally:
+        await manager.stop()
         await database.dispose()
 
 

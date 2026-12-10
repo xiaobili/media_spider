@@ -1,0 +1,38 @@
+"""File backups for overwrite operations (applied before destructive writes)."""
+
+from pathlib import Path
+
+from app.core.ids import new_id
+from app.core.time import utc_now_iso
+from app.db.models import Backup
+from app.db.session import Database
+
+
+class BackupStore:
+    def __init__(self, database: Database, backup_dir: Path) -> None:
+        self.database = database
+        self.backup_dir = backup_dir
+
+    async def create(
+        self, *, op_id: str | None, original_path: str, data: bytes
+    ) -> Backup:
+        backup_id = new_id("bak_")
+        self.backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_path = self.backup_dir / f"{backup_id}.bin"
+        backup_path.write_bytes(data)
+        backup = Backup(
+            id=backup_id,
+            op_id=op_id,
+            original_path=original_path,
+            backup_path=str(backup_path),
+            size=len(data),
+            created_at=utc_now_iso(),
+        )
+        async with self.database.session_factory() as db:
+            db.add(backup)
+            await db.commit()
+        return backup
+
+    async def get(self, backup_id: str) -> Backup | None:
+        async with self.database.session_factory() as db:
+            return await db.get(Backup, backup_id)

@@ -3,6 +3,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import httpx
+import respx
 from app.core.config import Settings
 from app.core.crypto import SecretCipher
 from fastapi.testclient import TestClient
@@ -111,7 +113,7 @@ def test_openlist_endpoint_requires_http_base_url(
     assert response.json()["code"] == "VALIDATION_ERROR"
 
 
-def test_openlist_endpoint_can_be_created_but_probe_is_unsupported(
+def test_openlist_endpoint_without_credentials_reports_auth_failure(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
     response = client.post(
@@ -132,7 +134,7 @@ def test_openlist_endpoint_can_be_created_but_probe_is_unsupported(
     )
     assert tested.status_code == 200
     assert tested.json()["ok"] is False
-    assert "M3" in tested.json()["message"]
+    assert "凭据" in tested.json()["message"]
 
 
 def test_endpoint_write_requires_csrf(
@@ -155,3 +157,41 @@ def test_endpoint_requires_session(settings: Settings) -> None:
         response = anonymous.get("/api/endpoints")
 
     assert response.status_code == 401
+
+
+@respx.mock
+def test_openlist_endpoint_probe_with_token(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    route = respx.post("http://openlist.local/api/fs/list").mock(
+        return_value=httpx.Response(
+            200, json={"code": 200, "message": "", "data": {"content": [], "total": 0}}
+        )
+    )
+
+    created = client.post(
+        "/api/endpoints",
+        json={
+            "name": "网盘",
+            "kind": "openlist",
+            "base_url": "http://openlist.local",
+            "credentials": {"token": "openlist-token"},
+        },
+        headers=auth_headers,
+    )
+
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["capabilities"]["driver"] == "openlist"
+    assert body["capabilities"]["playback_url"] is True
+
+    tested = client.post(f"/api/endpoints/{body['id']}/test", headers=auth_headers)
+    refreshed = client.post(
+        f"/api/endpoints/{body['id']}/refresh-capabilities", headers=auth_headers
+    )
+
+    assert tested.status_code == 200
+    assert tested.json()["ok"] is True
+    assert tested.json()["capabilities"]["concurrency_limit"] == 4
+    assert refreshed.status_code == 200
+    assert route.calls[0].request.headers["authorization"] == "openlist-token"

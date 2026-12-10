@@ -46,13 +46,19 @@ class MediaEndpoint(Protocol):
 
     async def mkdir(self, path: str) -> None: ...
 
+    async def rmdir(self, path: str) -> None: ...
+
     async def rename(self, source: str, target: str) -> None: ...
 
     async def move(self, source: str, target: str) -> None: ...
 
-    async def upload(self, local_path: Path, target: str) -> None: ...
+    async def upload(
+        self, local_path: Path, target: str, *, overwrite: bool = False
+    ) -> None: ...
 
-    async def write_text(self, target: str, content: str) -> None: ...
+    async def write_text(
+        self, target: str, content: str, *, overwrite: bool = False
+    ) -> None: ...
 
     async def delete(self, path: str) -> None: ...
 
@@ -62,3 +68,9 @@ class MediaEndpoint(Protocol):
 def build_endpoint_path(endpoint_root: str, library_root: str, logical_path: str) -> str:
     """Compose the adapter-facing path from endpoint, library and logical roots."""
     return join_logical_path(endpoint_root, library_root, logical_path)
+
+
+async def close_adapter(adapter: MediaEndpoint) -> None:
+    close = getattr(adapter, "aclose", None)
+    if close is not None:
+        await close()

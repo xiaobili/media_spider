@@ -287,6 +287,49 @@
         "title": "ChangeOpUpdateDTO",
         "type": "object"
       },
+      "ChangeSetAckDTO": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "applying",
+              "undoing"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "ChangeSetAckDTO",
+        "type": "object"
+      },
+      "ChangeSetActionsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "op_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Op Ids"
+          }
+        },
+        "title": "ChangeSetActionsDTO",
+        "type": "object"
+      },
       "ChangeSetCreateDTO": {
         "additionalProperties": false,
         "properties": {
@@ -3287,6 +3330,65 @@
         ]
       }
     },
+    "/api/changesets/{changeset_id}/apply": {
+      "post": {
+        "operationId": "apply_changeset_api_changesets__changeset_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChangeSetActionsDTO"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetAckDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply Changeset",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
     "/api/changesets/{changeset_id}/operations/{operation_id}": {
       "patch": {
         "operationId": "update_operation_api_changesets__changeset_id__operations__operation_id__patch",
@@ -3343,6 +3445,65 @@
           }
         },
         "summary": "Update Operation",
+        "tags": [
+          "changesets"
+        ]
+      }
+    },
+    "/api/changesets/{changeset_id}/undo": {
+      "post": {
+        "operationId": "undo_changeset_api_changesets__changeset_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "changeset_id",
+            "required": true,
+            "schema": {
+              "title": "Changeset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChangeSetActionsDTO"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetAckDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Undo Changeset",
         "tags": [
           "changesets"
         ]

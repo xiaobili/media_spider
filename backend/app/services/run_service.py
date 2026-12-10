@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode, NotFoundError, ValidationError
 from app.core.time import utc_now_iso
-from app.db.models import Library, MediaItem, Run
+from app.db.models import ChangeSet, Library, MediaItem, Run
 from app.domain.enums import ItemKind, RunStatus
 
 RUN_STATS_DEFAULTS: dict[str, int] = {
@@ -61,6 +61,17 @@ async def create_run(
     )
     if library_active:
         raise AppError(code=ErrorCode.RUN_ACTIVE, message="同一媒体库已有运行中的任务")
+
+    applying = await db.scalar(
+        select(func.count())
+        .select_from(ChangeSet)
+        .where(
+            ChangeSet.library_id == library_id,
+            ChangeSet.status == "applying",
+        )
+    )
+    if applying:
+        raise AppError(code=ErrorCode.LIBRARY_BUSY, message="同一媒体库正在应用变更单")
 
     global_active = await db.scalar(
         select(func.count())

@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.base import close_adapter
 from app.core.errors import ValidationError
 from app.core.paths import join_logical_path
 from app.core.time import utc_now_iso
@@ -82,7 +83,10 @@ class ScanService:
             if scope_item is not None
             else library_root
         )
-        scan_result = await Scanner(adapter, options).scan(scan_root)
+        try:
+            scan_result = await Scanner(adapter, options).scan(scan_root)
+        finally:
+            await close_adapter(adapter)
 
         def to_logical(path: str) -> str:
             return logical_path(path, library_root)

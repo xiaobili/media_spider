@@ -116,3 +116,45 @@ def test_cli_run_unknown_library_fails(tmp_path: Path, monkeypatch) -> None:
 
     assert result.exit_code == 1
     assert "NOT_FOUND" in result.output
+
+
+def test_cli_openlist_endpoint_stores_credentials(
+    tmp_path: Path, monkeypatch
+) -> None:
+    data_dir = tmp_path / "data"
+    env = {
+        "MEDIASPIDER_DATA_DIR": str(data_dir),
+        "MEDIASPIDER_SECRET_KEY": "cli-openlist-secret",
+        "MEDIASPIDER_LOG_LEVEL": "ERROR",
+    }
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    result = _invoke(
+        [
+            "endpoint-add",
+            "--name",
+            "openlist",
+            "--base-url",
+            "http://openlist.local",
+            "--kind",
+            "openlist",
+            "--token",
+            "openlist-token",
+        ],
+        env,
+    )
+
+    assert result.exit_code == 0, result.output
+    connection = sqlite3.connect(data_dir / "mediaspider.db")
+    try:
+        stored = connection.execute(
+            "SELECT credentials_enc FROM endpoints WHERE name = 'openlist'"
+        ).fetchone()
+    finally:
+        connection.close()
+    assert stored is not None and "openlist-token" not in stored[0]
+    from app.core.crypto import SecretCipher
+
+    credentials = json.loads(SecretCipher("cli-openlist-secret").decrypt(stored[0]))
+    assert credentials["token"] == "openlist-token"

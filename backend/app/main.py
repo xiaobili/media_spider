@@ -27,11 +27,14 @@ from app.core.crypto import load_or_create_secret_key
 from app.core.errors import AppError, ErrorCode
 from app.core.ids import new_id
 from app.core.rate_limit import SlidingWindowLimiter
+from app.core.secrets import set_secret_key
 from app.db.migrate import upgrade_to_head
 from app.db.session import Database
 from app.services.auth_service import bootstrap_admin
+from app.services.changeset_service import recover_interrupted_changesets
 from app.services.naming_service import ensure_default_templates
 from app.services.run_service import recover_interrupted_runs
+from app.workers.apply_manager import ApplyManager
 from app.workers.events import EventBus
 from app.workers.runner import Runner
 
@@ -149,13 +152,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.secret_key = load_or_create_secret_key(
             settings.data_dir, settings.secret_key_value
         )
+        set_secret_key(app.state.secret_key)
         await asyncio.to_thread(upgrade_to_head, settings.database_url)
         async with app.state.database.session_factory() as session:
             await bootstrap_admin(
                 session, settings.admin_user, settings.admin_password_value
             )
             await recover_interrupted_runs(session)
+            await recover_interrupted_changesets(session)
             await ensure_default_templates(session)
+        apply_manager = ApplyManager(app.state.database, settings)
+        app.state.apply_manager = apply_manager
         runner = Runner(
             app.state.database, secret=app.state.secret_key, events=app.state.events
         )
@@ -166,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             yield
         finally:
             await runner.stop()
+            await app.state.apply_manager.stop()
             app.state.worker_status = "stopped"
             await app.state.database.dispose()
 
@@ -175,6 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.database = Database(settings.database_url, settings.db_busy_timeout_ms)
     app.state.worker_status = "stopped"
     app.state.runner = None
+    app.state.apply_manager = None
     app.state.events = EventBus()
     app.state.login_limiter = SlidingWindowLimiter(limit=5, window_seconds=60.0)
 

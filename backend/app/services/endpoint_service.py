@@ -1,13 +1,18 @@
 """Endpoint CRUD helpers, adapter construction and capability probing."""
 
+import json
 import time
 from dataclasses import asdict
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.base import EndpointCapabilities, MediaEndpoint
+from app.adapters.base import EndpointCapabilities, MediaEndpoint, close_adapter
 from app.adapters.local import LocalEndpoint
+from app.adapters.openlist import OpenListEndpoint
+from app.core.crypto import SecretCipher
 from app.core.errors import AppError, EndpointError, ErrorCode
+from app.core.secrets import get_secret_key
 from app.core.time import utc_now_iso
 from app.db.models import Endpoint
 
@@ -17,15 +22,50 @@ def build_adapter(endpoint: Endpoint) -> MediaEndpoint:
         if not endpoint.base_url:
             raise EndpointError(message="本地端点缺少 base_url")
         return LocalEndpoint(endpoint.id, endpoint.base_url, endpoint.root_path)
+    if endpoint.kind == "openlist":
+        if not endpoint.base_url:
+            raise EndpointError("OpenList 端点缺少 base_url")
+        credentials: dict[str, Any] = {}
+        if endpoint.credentials_enc:
+            secret = get_secret_key()
+            if not secret:
+                raise AppError(code=ErrorCode.SECRET_KEY_MISSING)
+            try:
+                credentials = json.loads(
+                    SecretCipher(secret).decrypt(endpoint.credentials_enc)
+                )
+            except (ValueError, json.JSONDecodeError) as exc:
+                raise EndpointError(
+                    "OpenList 凭据无法解密",
+                    code=ErrorCode.ENDPOINT_AUTH_FAILED,
+                ) from exc
+        consistency = credentials.get("consistency_timeout", 45.0)
+        return OpenListEndpoint(
+            endpoint.id,
+            endpoint.base_url,
+            endpoint.root_path,
+            token=credentials.get("token") if isinstance(credentials.get("token"), str) else None,
+            username=credentials.get("username")
+            if isinstance(credentials.get("username"), str)
+            else None,
+            password=credentials.get("password")
+            if isinstance(credentials.get("password"), str)
+            else None,
+            consistency_timeout=float(consistency),
+        )
     raise AppError(
         code=ErrorCode.ENDPOINT_UNSUPPORTED,
-        message="OpenList 适配器将在 M3 提供",
+        message=f"不支持的端点类型: {endpoint.kind}",
     )
 
 
 async def probe(endpoint: Endpoint) -> tuple[EndpointCapabilities, int]:
     started = time.perf_counter()
-    capabilities = await build_adapter(endpoint).capabilities(refresh=True)
+    adapter = build_adapter(endpoint)
+    try:
+        capabilities = await adapter.capabilities(refresh=True)
+    finally:
+        await close_adapter(adapter)
     latency_ms = int((time.perf_counter() - started) * 1000)
     return capabilities, latency_ms
 

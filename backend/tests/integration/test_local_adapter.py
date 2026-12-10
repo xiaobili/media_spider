@@ -153,3 +153,17 @@ async def test_symlinks_are_skipped_by_default(base: Path) -> None:
 def test_build_endpoint_path() -> None:
     assert build_endpoint_path("/", "/TV", "/Show/e01.mkv") == "/TV/Show/e01.mkv"
     assert build_endpoint_path("/data", "/TV", "/Show") == "/data/TV/Show"
+
+
+async def test_rmdir(endpoint: LocalEndpoint, base: Path) -> None:
+    (base / "Empty").mkdir()
+    (base / "Full").mkdir()
+    (base / "Full" / "x.txt").write_text("x", encoding="utf-8")
+
+    await endpoint.rmdir("/Empty")
+    assert not (base / "Empty").exists()
+
+    with pytest.raises(OSError):
+        await endpoint.rmdir("/Full")
+    with pytest.raises(FileNotFoundError):
+        await endpoint.rmdir("/Missing")

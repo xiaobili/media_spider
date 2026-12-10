@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.base import close_adapter
 from app.core.errors import AppError
 from app.core.paths import join_logical_path
 from app.db.models import Endpoint, Library, MediaItem, Run
@@ -72,6 +73,7 @@ async def test_library(
 ) -> tuple[bool, int | None, str | None]:
     path = library_endpoint_path(library, endpoint)
     started = time.perf_counter()
+    adapter = None
     try:
         adapter = build_adapter(endpoint)
         info = await adapter.stat(path)
@@ -79,6 +81,9 @@ async def test_library(
         return False, None, exc.message
     except OSError as exc:
         return False, None, str(exc)
+    finally:
+        if adapter is not None:
+            await close_adapter(adapter)
 
     latency_ms = int((time.perf_counter() - started) * 1000)
     if info is None or not info.is_dir:
