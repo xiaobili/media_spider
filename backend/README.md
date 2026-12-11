@@ -134,6 +134,19 @@ Docker 构建上下文为仓库根目录；镜像先用 `node:22-alpine` 构建
 默认挂载 `./data:/data` 与 `/mnt/media:/media`，见根目录 `docker-compose.yml`。
 容器内以非 root 用户运行，健康检查调用 `/api/health`。
 
+挂载媒体目录的写入权限由 `PUID` / `PGID` 控制（默认 `1000` / `1000`），需与宿主机
+媒体所有者一致：
+
+```bash
+id -u   # 例如 1000
+id -g   # 例如 1000
+PUID=1000 PGID=1000 docker compose up -d
+```
+
+入口脚本会在启动时把容器内 `app` 用户映射为这组 uid/gid，再降权运行；`/data`
+会被自动 chown，`/media` 的属主保持宿主机原样。媒体目录若通过共享组授权，可在
+compose 中用 `group_add` 把容器用户加入该组。
+
 ## 主要环境变量
 
 | 变量 | 默认 | 说明 |

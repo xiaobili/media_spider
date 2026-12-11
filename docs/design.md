@@ -1018,6 +1018,12 @@ python:3.12-slim → 安装后端依赖（uv sync --frozen）
 - 时区可配（影响调度与日志）。
 - volume：`/data`（SQLite、备份、密钥）、`/media`（本地媒体，按需）。
 
+挂载媒体写入权限：宿主媒体目录通常属于宿主用户，而镜像内用户 uid 固定。
+入口脚本支持 `PUID` / `PGID`（默认 `1000` / `1000`）在启动时把容器用户映射为
+宿主媒体所有者（`id -u` / `id -g`），之后以该用户降权运行；只 chown `/data`，
+不递归修改 `/media` 的属主。媒体目录由共享组授权时，可额外使用 compose 的
+`group_add` 加入该组。
+
 示例：
 
 ```yaml
@@ -1030,6 +1036,8 @@ services:
       - ./data:/data
       - /mnt/media:/media
     environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
       MEDIASPIDER_PORT: ${MEDIASPIDER_PORT:-8080}
       MEDIASPIDER_DATA_DIR: /data
       MEDIASPIDER_SECRET_KEY: ${MEDIASPIDER_SECRET_KEY}
