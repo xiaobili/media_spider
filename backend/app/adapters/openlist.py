@@ -12,11 +12,15 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from app.adapters.base import DirPage, EndpointCapabilities
+from app.adapters.base import (
+    MAX_ENDPOINT_CONCURRENCY,
+    DirPage,
+    EndpointCapabilities,
+)
 from app.core.errors import AppError, EndpointError, ErrorCode
 from app.core.paths import (
     ensure_path_within_root,
@@ -30,6 +34,7 @@ JSON_TIMEOUT = 60.0
 UPLOAD_TIMEOUT = 300.0
 DEFAULT_CONSISTENCY_TIMEOUT = 45.0
 DEFAULT_POLL_INTERVAL = 1.0
+POLL_START_INTERVAL = 0.1
 UPLOAD_MODES = ("all", "slashes", "raw")
 
 
@@ -94,7 +99,7 @@ class OpenListEndpoint:
         verify_writes: bool = True,
         consistency_timeout: float = DEFAULT_CONSISTENCY_TIMEOUT,
         poll_interval: float = DEFAULT_POLL_INTERVAL,
-        concurrency_limit: int = 4,
+        concurrency_limit: int = MAX_ENDPOINT_CONCURRENCY,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.endpoint_id = endpoint_id
@@ -378,24 +383,56 @@ class OpenListEndpoint:
             raise EndpointError("OpenList 未返回下载地址", detail={"path": normalized})
         url = raw_url if raw_url.startswith("http") else self.base_url + raw_url
         for with_auth in (True, False):
-            try:
-                async with self._semaphore, self.client.stream(
-                    "GET", url, headers=self._headers() if with_auth else {}
-                ) as response:
-                    if response.status_code in (401, 403) and with_auth:
-                        continue
-                    if response.status_code >= 400:
-                        raise EndpointError(
-                            f"OpenList 下载失败 HTTP {response.status_code}"
-                        )
-                    collected = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        collected.extend(chunk[: max(0, limit - len(collected))])
-                        if len(collected) >= limit:
-                            break
-                    return bytes(collected)
-            except httpx.HTTPError as exc:
-                raise EndpointError("OpenList 下载失败") from exc
+            auth_failed = False
+            last_error: Exception | None = None
+            for attempt in range(RETRY_ATTEMPTS):
+                try:
+                    async with self._semaphore, self.client.stream(
+                        "GET", url, headers=self._headers() if with_auth else {}
+                    ) as response:
+                        if response.status_code in (401, 403):
+                            if with_auth:
+                                auth_failed = True
+                                break
+                            raise EndpointError(
+                                "OpenList 下载认证失败",
+                                code=ErrorCode.ENDPOINT_AUTH_FAILED,
+                            )
+                        if response.status_code == 429:
+                            last_error = EndpointError("OpenList 下载失败 HTTP 429")
+                            with contextlib.suppress(ValueError):
+                                await self._sleep(
+                                    float(response.headers.get("Retry-After", "1"))
+                                )
+                            continue
+                        if response.status_code >= 500:
+                            # Providers report download rate limits as 500
+                            # (e.g. Quark's ``限流``); back off and retry.
+                            last_error = EndpointError(
+                                f"OpenList 下载失败 HTTP {response.status_code}"
+                            )
+                            await self._sleep(0.5 * (2**attempt))
+                            continue
+                        if response.status_code >= 400:
+                            raise EndpointError(
+                                f"OpenList 下载失败 HTTP {response.status_code}"
+                            )
+                        collected = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            collected.extend(chunk[: max(0, limit - len(collected))])
+                            if len(collected) >= limit:
+                                break
+                        return bytes(collected)
+                except httpx.HTTPError as exc:
+                    last_error = exc
+                    await self._sleep(0.5 * (2**attempt))
+                    continue
+            if auth_failed:
+                continue
+            if isinstance(last_error, EndpointError):
+                raise last_error
+            if last_error is not None:
+                raise EndpointError("OpenList 下载失败") from last_error
         raise EndpointError(
             "OpenList 下载认证失败", code=ErrorCode.ENDPOINT_AUTH_FAILED
         )
@@ -410,6 +447,63 @@ class OpenListEndpoint:
         if not isinstance(raw_url, str) or not raw_url:
             return None
         return raw_url if raw_url.startswith("http") else self.base_url + raw_url
+
+    async def direct_playback_url(self, path: str) -> str | None:
+        """Resolve a direct ``/d/`` download URL for STRM playback.
+
+        OpenList may return a web-proxy ``/p/...`` URL in ``raw_url``. A
+        ``direct`` STRM should point at the signed download endpoint instead,
+        so swap the prefix and attach the response ``sign`` when missing.
+        Absolute provider URLs are left untouched.
+        """
+        normalized = self._path(path)
+        data = await self._get_data(normalized)
+        if data is None:
+            return None
+        raw_url = data.get("raw_url")
+        if not isinstance(raw_url, str) or not raw_url:
+            return None
+        return self._prefer_download_url(raw_url, data.get("sign"))
+
+    def _prefer_download_url(self, raw_url: str, sign: Any) -> str:
+        base = self.base_url.rstrip("/")
+        if raw_url.startswith(("http://", "https://")):
+            parts = urlsplit(raw_url)
+            if not parts.path.startswith("/p/"):
+                return raw_url
+            if parts.netloc != urlsplit(base).netloc:
+                return raw_url
+            direct = urlunsplit(
+                (
+                    parts.scheme,
+                    parts.netloc,
+                    "/d/" + parts.path[len("/p/") :],
+                    parts.query,
+                    parts.fragment,
+                )
+            )
+            return self._append_sign(direct, sign)
+
+        if raw_url.startswith("/p/"):
+            direct = "/d/" + raw_url[len("/p/") :]
+        elif raw_url.startswith("/d/"):
+            direct = raw_url
+        else:
+            return base + raw_url
+        return base + self._append_sign(direct, sign)
+
+    @staticmethod
+    def _append_sign(url: str, sign: Any) -> str:
+        if not isinstance(sign, str) or not sign:
+            return url
+        parts = urlsplit(url)
+        query = parse_qsl(parts.query, keep_blank_values=True)
+        if any(key == "sign" for key, _ in query):
+            return url
+        query.append(("sign", sign))
+        return urlunsplit(
+            (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+        )
 
     # ------------------------------------------------------------------ write
 
@@ -624,14 +718,24 @@ class OpenListEndpoint:
                 return names
             page += 1
 
+    def _poll_delay(self, round_index: int) -> float:
+        """Back off from a short first probe to ``poll_interval``.
+
+        Eventual consistency is usually a few hundred milliseconds; sleeping
+        a full second before the first retry adds that second to every write.
+        """
+        return min(self.poll_interval, POLL_START_INTERVAL * (2**round_index))
+
     async def _wait_visible(self, path: str, *, size: int | None = None) -> None:
         normalized = self._path(path)
         parent = _dirname(normalized)
         name = _basename(normalized)
         deadline = time.monotonic() + self.consistency_timeout
+        round_index = 0
         while time.monotonic() < deadline:
-            info = await self.stat(normalized)
-            names = await self._list_names(parent)
+            info, names = await asyncio.gather(
+                self.stat(normalized), self._list_names(parent)
+            )
             if (
                 info is not None
                 and (size is None or info.size == size)
@@ -639,7 +743,8 @@ class OpenListEndpoint:
                 and name in names
             ):
                 return
-            await self._sleep(self.poll_interval)
+            await self._sleep(self._poll_delay(round_index))
+            round_index += 1
         raise AppError(
             code=ErrorCode.CONSISTENCY_TIMEOUT,
             message="OpenList get/list 一致性验证超时",
@@ -649,10 +754,12 @@ class OpenListEndpoint:
     async def _wait_gone(self, path: str) -> None:
         normalized = self._path(path)
         deadline = time.monotonic() + self.consistency_timeout
+        round_index = 0
         while time.monotonic() < deadline:
             if await self.stat(normalized) is None:
                 return
-            await self._sleep(self.poll_interval)
+            await self._sleep(self._poll_delay(round_index))
+            round_index += 1
         raise AppError(
             code=ErrorCode.CONSISTENCY_TIMEOUT,
             message="OpenList 路径删除后仍可见",
@@ -666,11 +773,13 @@ class OpenListEndpoint:
         parent = _dirname(normalized)
         name = _basename(normalized)
         deadline = time.monotonic() + self.consistency_timeout
+        round_index = 0
         while time.monotonic() < deadline:
             names = await self._list_names(parent)
             if names is not None and name in names:
                 return
-            await self._sleep(self.poll_interval)
+            await self._sleep(self._poll_delay(round_index))
+            round_index += 1
         raise AppError(
             code=ErrorCode.CONSISTENCY_TIMEOUT,
             message="OpenList 目标目录不可见",

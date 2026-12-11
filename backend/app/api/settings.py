@@ -4,7 +4,7 @@ editable naming templates."""
 import json
 from typing import cast
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -290,6 +290,16 @@ async def put_templates(
         ],
     )
     return [_template_dto(row) for row in rows]
+
+
+@router.delete("/templates/{template_id}", status_code=204)
+async def delete_template(
+    template_id: str,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> Response:
+    await naming_service.delete_template(db, template_id)
+    return Response(status_code=204)
 
 
 @router.post("/emby/test", response_model=SettingsTestDTO)

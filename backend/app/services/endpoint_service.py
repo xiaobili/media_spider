@@ -1,6 +1,7 @@
 """Endpoint CRUD helpers, adapter construction and capability probing."""
 
 import json
+import math
 import time
 from dataclasses import asdict
 from typing import Any
@@ -9,12 +10,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import EndpointCapabilities, MediaEndpoint, close_adapter
 from app.adapters.local import LocalEndpoint
-from app.adapters.openlist import OpenListEndpoint
+from app.adapters.openlist import (
+    DEFAULT_CONSISTENCY_TIMEOUT,
+    DEFAULT_POLL_INTERVAL,
+    OpenListEndpoint,
+)
 from app.core.crypto import SecretCipher
 from app.core.errors import AppError, EndpointError, ErrorCode
 from app.core.secrets import get_secret_key
 from app.core.time import utc_now_iso
 from app.db.models import Endpoint
+
+
+def _positive_float(value: Any, default: float, *, maximum: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number) or number <= 0 or number > maximum:
+        return default
+    return number
 
 
 def build_adapter(endpoint: Endpoint) -> MediaEndpoint:
@@ -39,7 +54,16 @@ def build_adapter(endpoint: Endpoint) -> MediaEndpoint:
                     "OpenList 凭据无法解密",
                     code=ErrorCode.ENDPOINT_AUTH_FAILED,
                 ) from exc
-        consistency = credentials.get("consistency_timeout", 45.0)
+        consistency = _positive_float(
+            credentials.get("consistency_timeout"),
+            DEFAULT_CONSISTENCY_TIMEOUT,
+            maximum=300.0,
+        )
+        poll_interval = _positive_float(
+            credentials.get("poll_interval"),
+            DEFAULT_POLL_INTERVAL,
+            maximum=10.0,
+        )
         return OpenListEndpoint(
             endpoint.id,
             endpoint.base_url,
@@ -51,7 +75,8 @@ def build_adapter(endpoint: Endpoint) -> MediaEndpoint:
             password=credentials.get("password")
             if isinstance(credentials.get("password"), str)
             else None,
-            consistency_timeout=float(consistency),
+            consistency_timeout=consistency,
+            poll_interval=poll_interval,
         )
     raise AppError(
         code=ErrorCode.ENDPOINT_UNSUPPORTED,

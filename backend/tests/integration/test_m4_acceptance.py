@@ -229,7 +229,8 @@ async def test_metadata_strm_and_emby_end_to_end(
     assert claims.endpoint_id == source_id
     assert claims.logical_path == "/Movies/A (2020)/A (2020).mkv"
 
-    assert poster_route.call_count == 2
+    # Source and mirror share the same poster URL; one apply run downloads it once.
+    assert poster_route.call_count == 1
     assert refresh_route.called
 
     async with database.session_factory() as db:

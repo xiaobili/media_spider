@@ -1,17 +1,27 @@
 """Integration tests for Planner metadata (NFO / poster / STRM) generation (M4 Task 2)."""
 
+import asyncio
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 import pytest
-from app.adapters.base import EndpointCapabilities
+from app.adapters.base import DirPage, EndpointCapabilities
 from app.adapters.local import LocalEndpoint
 from app.api.schemas import StrmOptionsDTO
 from app.core.secrets import set_secret_key
-from app.db.models import Endpoint, Library, MediaFile, MediaItem
+from app.db.models import (
+    ChangeOp,
+    ChangeSet,
+    Endpoint,
+    Library,
+    MediaFile,
+    MediaItem,
+)
 from app.db.session import Database
 from app.domain.enums import MediaType
 from app.domain.naming import DEFAULT_TEMPLATES
+from app.domain.values import FileInfo
 from app.pipeline import nfo as nfo_gen
 from app.pipeline.planner import OperationDraft, PlanDraft, Planner
 from app.services import playback_service
@@ -595,6 +605,9 @@ async def test_metadata_target_dirs_get_deduped_mkdir(
         and op.target_path == "/A (2020)"
     ]
     assert len(mirror_mkdirs) == 1
+    # The directory exists only for this item's metadata; attaching it to the
+    # item keeps it in the item's review group instead of "未知条目".
+    assert mirror_mkdirs[0].item_id == item_id
 
 
 class ReadOnlyMetadataEndpoint:
@@ -675,6 +688,40 @@ async def test_preflight_metadata_checks_target_capabilities(
         ]
 
 
+async def add_applied_write(
+    database: Database,
+    library_id: str,
+    endpoint_id: str,
+    target_path: str,
+    content: str,
+    *,
+    mtime_ms: int | None = 1_700_000_000_000,
+) -> None:
+    """Record a previous applied write, including its post-write target state."""
+    async with database.session_factory() as db:
+        changeset = ChangeSet(
+            library_id=library_id, status="applied", policy="review_all"
+        )
+        db.add(changeset)
+        await db.flush()
+        db.add(
+            ChangeOp(
+                changeset_id=changeset.id,
+                kind="write_text",
+                target_path=target_path,
+                payload_json={
+                    "target": {"endpoint_id": endpoint_id, "root_path": "/Movies"},
+                    "content": content,
+                    "written_size": len(content.encode()),
+                    "written_mtime_ms": mtime_ms,
+                },
+                status="applied",
+                applied_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+
+
 async def test_preflight_write_text_skips_identical_target(
     database: Database, tmp_path: Path
 ) -> None:
@@ -684,6 +731,7 @@ async def test_preflight_write_text_skips_identical_target(
     )
     content = "<movie />"
     write(media / "Movies" / "A" / "movie.nfo", content.encode())
+    await add_applied_write(database, library_id, endpoint_id, "/A/movie.nfo", content)
     adapter = LocalEndpoint(endpoint_id, str(media), "/")
 
     async with database.session_factory() as db:
@@ -708,6 +756,301 @@ async def test_preflight_write_text_skips_identical_target(
     assert checked.error is None
     assert changed.status == "pending"
     assert changed.error is None
+
+
+async def test_preflight_write_text_ignores_dateadded_difference(
+    database: Database, tmp_path: Path
+) -> None:
+    """Replanning must not rewrite an NFO whose only difference is ``dateadded``.
+
+    ``dateadded`` is stamped with the generation time, so a byte comparison
+    always differs on replan and every NFO would be written again.
+    """
+    media = tmp_path / "media"
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+    metadata = {"title": "A", "year": 2020, "overview": "plot"}
+    existing = nfo_gen.movie_nfo(metadata, now=datetime(2020, 1, 1, 0, 0, 0))
+    planned = nfo_gen.movie_nfo(metadata, now=datetime(2026, 1, 1, 0, 0, 0))
+    assert existing != planned
+    write(media / "Movies" / "A" / "movie.nfo", existing.encode())
+    await add_applied_write(
+        database, library_id, endpoint_id, "/A/movie.nfo", existing
+    )
+    adapter = LocalEndpoint(endpoint_id, str(media), "/")
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE])
+        metadata_op = OperationDraft(
+            kind="write_text",
+            item_id=None,
+            role="movie_nfo",
+            source_path=None,
+            target_path="/A/movie.nfo",
+            payload={"content": planned},
+        )
+        [checked] = await planner.preflight([metadata_op])
+
+    assert checked.status == "skipped"
+
+
+class MetadataTargetEndpoint:
+    """Remote metadata target that must never be downloaded during preflight."""
+
+    endpoint_id = "ep-source"
+
+    def __init__(
+        self, *, size: int = 100, mtime_ms: int | None = 1_700_000_000_000
+    ) -> None:
+        self.size = size
+        self.mtime_ms = mtime_ms
+
+    async def capabilities(self, refresh: bool = False) -> EndpointCapabilities:
+        return EndpointCapabilities(
+            list=True,
+            stat=True,
+            mkdir=True,
+            rename=True,
+            move=True,
+            upload=True,
+            write_text=True,
+            delete=True,
+            hash=False,
+            playback_url=False,
+            driver="openlist",
+        )
+
+    async def stat(self, path: str) -> FileInfo:
+        return FileInfo(path=path, size=self.size, mtime_ms=self.mtime_ms)
+
+    async def read_bytes(self, path: str, limit: int) -> bytes:
+        raise AssertionError("preflight must not download target contents")
+
+
+class UninspectableEndpoint(MetadataTargetEndpoint):
+    async def stat(self, path: str) -> FileInfo:
+        raise AssertionError("direct STRM target must not be inspected")
+
+
+async def test_preflight_write_text_without_history_stays_pending(
+    database: Database, tmp_path: Path
+) -> None:
+    """No apply history means no content comparison and no download."""
+    media = tmp_path / "media"
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(
+            db,
+            library,
+            endpoint,
+            MetadataTargetEndpoint(),
+            DEFAULT_TEMPLATES[MediaType.MOVIE],
+        )
+        metadata_op = OperationDraft(
+            kind="write_text",
+            item_id=None,
+            role="movie_nfo",
+            source_path=None,
+            target_path="/A/movie.nfo",
+            payload={"content": "<movie />"},
+        )
+        [checked] = await planner.preflight([metadata_op])
+
+    assert checked.status == "pending"
+    assert checked.error is None
+
+
+async def test_preflight_write_text_skips_unchanged_applied_content(
+    database: Database, tmp_path: Path
+) -> None:
+    """Skip a write only when history matches and the target is untouched.
+
+    The comparison uses the content recorded by the last applied operation
+    plus its post-write size/mtime, so no target file is downloaded.
+    """
+    media = tmp_path / "media"
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+    content = "<movie />"
+    encoded = content.encode()
+    async with database.session_factory() as db:
+        changeset = ChangeSet(
+            library_id=library_id, status="applied", policy="review_all"
+        )
+        db.add(changeset)
+        await db.flush()
+        db.add(
+            ChangeOp(
+                changeset_id=changeset.id,
+                kind="write_text",
+                role="movie_nfo",
+                target_path="/A/movie.nfo",
+                payload_json={
+                    "target": {"endpoint_id": endpoint_id, "root_path": "/Movies"},
+                    "content": content,
+                    "written_size": len(encoded),
+                    "written_mtime_ms": 1_700_000_000_000,
+                },
+                status="applied",
+                applied_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        metadata_op = OperationDraft(
+            kind="write_text",
+            item_id=None,
+            role="movie_nfo",
+            source_path=None,
+            target_path="/A/movie.nfo",
+            payload={"content": content},
+        )
+
+        def planner(adapter: MetadataTargetEndpoint) -> Planner:
+            return Planner(
+                db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
+            )
+
+        unchanged = planner(MetadataTargetEndpoint(size=len(encoded)))
+        [skipped] = await unchanged.preflight([metadata_op])
+
+        resized = planner(MetadataTargetEndpoint(size=len(encoded) + 1))
+        [rewritten] = await resized.preflight([metadata_op])
+
+        touched = planner(
+            MetadataTargetEndpoint(size=len(encoded), mtime_ms=1_700_000_001_000)
+        )
+        [retouched] = await touched.preflight([metadata_op])
+
+    assert skipped.status == "skipped"
+    assert rewritten.status == "pending"
+    assert retouched.status == "pending"
+
+
+async def test_preflight_direct_strm_skips_target_inspection(
+    database: Database, tmp_path: Path
+) -> None:
+    """Direct STRM content is resolved at apply time, so it is never compared."""
+    media = tmp_path / "media"
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(
+            db,
+            library,
+            endpoint,
+            UninspectableEndpoint(),
+            DEFAULT_TEMPLATES[MediaType.MOVIE],
+        )
+        strm_op = OperationDraft(
+            kind="write_text",
+            item_id=None,
+            role="strm",
+            source_path=None,
+            target_path="/A/A.strm",
+            payload={
+                "content": "/api/stream/ep_source/A/old.mkv",
+                "url_strategy": "direct",
+            },
+        )
+        [checked] = await planner.preflight([strm_op])
+
+    assert checked.status == "pending"
+
+
+async def test_preflight_skips_upload_applied_with_same_source(
+    database: Database, tmp_path: Path
+) -> None:
+    """An already uploaded image is a no-op when its provider URL is unchanged."""
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    write(media / "Movies" / "A (2020)" / "folder.jpg", b"poster")
+    library_id, endpoint_id = await seed(
+        database,
+        media,
+        root_path="/Movies",
+        media_type="movie",
+        strm_options={"metadata_target": "source"},
+    )
+    poster_url = "https://img/poster.jpg"
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={
+            "title": "A",
+            "year": 2020,
+            "poster_url": poster_url,
+            "backdrop_url": "https://img/backdrop.jpg",
+        },
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    async with database.session_factory() as db:
+        changeset = ChangeSet(
+            library_id=library_id, status="applied", policy="review_all"
+        )
+        db.add(changeset)
+        await db.flush()
+        db.add(
+            ChangeOp(
+                changeset_id=changeset.id,
+                item_id=item_id,
+                kind="upload",
+                role="poster",
+                target_path="/A (2020)/folder.jpg",
+                payload_json={
+                    "target": {"endpoint_id": endpoint_id, "root_path": "/Movies"},
+                    "source_url": poster_url,
+                },
+                status="applied",
+                applied_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+
+    plan = await run_plan(
+        database, library_id, endpoint_id, DEFAULT_TEMPLATES[MediaType.MOVIE]
+    )
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        adapter = LocalEndpoint(endpoint.id, endpoint.base_url or "", endpoint.root_path)
+        planner = Planner(db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE])
+        checked = await planner.preflight(plan.operations)
+
+    uploads = {
+        op.target_path: op.status for op in checked if op.kind == "upload"
+    }
+    assert uploads == {
+        "/A (2020)/folder.jpg": "skipped",
+        "/A (2020)/backdrop.jpg": "pending",
+    }
 
 
 async def add_endpoint(
@@ -792,10 +1135,13 @@ async def test_preflight_checks_foreign_target_not_source(
     )
     await add_file(database, item_id, "/A/old.mkv", size=1)
 
-    # The source already holds an identical NFO; the mirror does not.
+    # The source NFO was written by a previous apply; the mirror has none.
     nfo_path = media / "Movies" / "A (2020)" / "movie.nfo"
-    nfo_path.parent.mkdir(parents=True, exist_ok=True)
-    nfo_path.write_text(nfo_gen.movie_nfo(metadata), encoding="utf-8")
+    existing = nfo_gen.movie_nfo(metadata)
+    write(nfo_path, existing.encode())
+    await add_applied_write(
+        database, library_id, endpoint_id, "/A (2020)/movie.nfo", existing
+    )
 
     async with database.session_factory() as db:
         library = await db.get(Library, library_id)
@@ -901,3 +1247,229 @@ async def test_conflict_suffix_is_reflected_in_strm_and_token(
         reference.removeprefix("/api/stream/")
     )
     assert claims.logical_path == "/Movies/A (2020)/A (2020) (1).mkv"
+
+
+async def test_metadata_both_without_mirror_writes_to_strm_targets(
+    database: Database, tmp_path: Path
+) -> None:
+    """A STRM-only mirror should also receive NFO and images.
+
+    ``metadata_target=both`` with no explicit ``mirror`` used to write metadata
+    only to the source directory, so an Emby library pointed at the STRM mirror
+    saw STRM files without NFO/poster. The STRM targets act as the natural
+    mirror fallback.
+    """
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, endpoint_id = await seed(
+        database,
+        media,
+        root_path="/Movies",
+        media_type="movie",
+        strm_options={
+            "metadata_target": "both",
+            "strm_targets": [{"endpoint_id": "ep_strm", "root_path": "/STRM/Movies"}],
+            "url_strategy": "direct",
+        },
+    )
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={
+            "title": "A",
+            "year": 2020,
+            "poster_url": "https://img/poster.jpg",
+        },
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    plan = await run_plan(
+        database, library_id, endpoint_id, DEFAULT_TEMPLATES[MediaType.MOVIE]
+    )
+
+    nfo_targets = {
+        (op.payload["target"]["endpoint_id"], op.payload["target"]["root_path"])
+        for op in ops_by_role(plan, "movie_nfo")
+    }
+    assert nfo_targets == {
+        (endpoint_id, "/Movies"),
+        ("ep_strm", "/STRM/Movies"),
+    }
+
+    poster_targets = {
+        (op.payload["target"]["endpoint_id"], op.payload["target"]["root_path"])
+        for op in plan.operations
+        if op.role == "poster"
+    }
+    assert poster_targets == {
+        (endpoint_id, "/Movies"),
+        ("ep_strm", "/STRM/Movies"),
+    }
+
+
+async def test_metadata_fallback_deduplicates_strm_target_equal_to_source(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.strm_options_json = {
+            "metadata_target": "both",
+            "strm_targets": [{"endpoint_id": endpoint_id, "root_path": "/Movies"}],
+            "url_strategy": "direct",
+        }
+        await db.commit()
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={
+            "title": "A",
+            "year": 2020,
+            "poster_url": "https://img/poster.jpg",
+        },
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    plan = await run_plan(
+        database, library_id, endpoint_id, DEFAULT_TEMPLATES[MediaType.MOVIE]
+    )
+
+    assert len(ops_by_role(plan, "movie_nfo")) == 1
+    assert len([op for op in plan.operations if op.role == "poster"]) == 1
+
+
+class SlowStatEndpoint:
+    endpoint_id = "ep-source"
+
+    def __init__(self) -> None:
+        self.active = 0
+        self.max_active = 0
+
+    async def capabilities(self, refresh: bool = False) -> EndpointCapabilities:
+        return EndpointCapabilities(
+            list=True,
+            stat=True,
+            mkdir=True,
+            rename=True,
+            move=True,
+            upload=True,
+            write_text=True,
+            delete=True,
+            hash=True,
+            playback_url=False,
+            driver="local",
+        )
+
+    async def stat(self, path: str):
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.05)
+            return None
+        finally:
+            self.active -= 1
+
+
+async def test_preflight_checks_reads_concurrently(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        adapter = SlowStatEndpoint()
+        planner = Planner(
+            db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
+        )
+        operations = [
+            OperationDraft(
+                kind="write_text",
+                item_id=None,
+                role="nfo",
+                source_path=None,
+                target_path=f"/A/{index}.nfo",
+                payload={"content": "<movie/>"},
+            )
+            for index in range(12)
+        ]
+
+        checked = await planner.preflight(operations)
+
+    assert all(op.status == "pending" for op in checked)
+    assert 2 <= adapter.max_active <= 8
+
+
+class ListingEndpoint:
+    endpoint_id = "ep-source"
+
+    def __init__(self, directories: dict[str, set[str]]) -> None:
+        self.directories = directories
+        self.list_calls = 0
+        self.stat_calls = 0
+
+    async def list_dir(
+        self, path: str, page: int = 1, page_size: int = 200
+    ) -> DirPage:
+        self.list_calls += 1
+        names = sorted(self.directories.get(path, set()))
+        start = (page - 1) * page_size
+        entries = tuple(
+            FileInfo(path=f"{path}/{name}", size=1, mtime_ms=0, is_dir=False)
+            for name in names[start : start + page_size]
+        )
+        return DirPage(
+            path=path,
+            entries=entries,
+            page=page,
+            page_size=page_size,
+            total=len(names),
+        )
+
+    async def stat(self, path: str):
+        self.stat_calls += 1
+        return None
+
+
+async def test_target_exists_lists_each_directory_once(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+    adapter = ListingEndpoint({"/Movies/A": {"a.mkv"}})
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(
+            db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
+        )
+        reserved: set[str] = set()
+
+        first = await planner._resolve_target("/src/a.mkv", "/A/a.mkv", reserved)
+        second = await planner._resolve_target("/src/b.mkv", "/A/b.mkv", reserved)
+
+    assert first == "/A/a (1).mkv"
+    assert second == "/A/b.mkv"
+    assert adapter.list_calls == 1
+    assert adapter.stat_calls == 0

@@ -150,6 +150,29 @@ async def test_read_bytes_uses_raw_url_with_limit() -> None:
 
 
 @respx.mock
+async def test_read_bytes_retries_transient_5xx() -> None:
+    """Providers surface download rate limits as HTTP 500; retry them."""
+    respx.post("http://openlist/api/fs/get").mock(
+        return_value=response(data={"name": "a.txt", "raw_url": "/d/a.txt"})
+    )
+    raw = respx.get("http://openlist/d/a.txt").mock(
+        side_effect=[
+            httpx.Response(500, text="failed get link: 限流"),
+            httpx.Response(200, content=b"abcdef"),
+        ]
+    )
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client)
+    try:
+        data = await adapter.read_bytes("/a.txt", limit=3)
+    finally:
+        await client.aclose()
+
+    assert data == b"abc"
+    assert len(raw.calls) == 2
+
+
+@respx.mock
 async def test_mkdir_treats_exists_as_success() -> None:
     route = respx.post("http://openlist/api/fs/mkdir").mock(
         side_effect=[response(), response(code=500, message="file exists")]
@@ -285,6 +308,51 @@ async def test_consistency_timeout_raises(tmp_path: Path) -> None:
         await client.aclose()
 
     assert error.value.code is ErrorCode.CONSISTENCY_TIMEOUT
+
+
+@respx.mock
+async def test_consistency_poll_backs_off(tmp_path: Path) -> None:
+    """First probe is short, then the delay doubles up to poll_interval."""
+    source = tmp_path / "a.bin"
+    source.write_bytes(b"x")
+    respx.put("http://openlist/api/fs/put").mock(return_value=response())
+    respx.post("http://openlist/api/fs/get").mock(
+        side_effect=[
+            response(code=500, message="object not found"),
+            response(code=500, message="object not found"),
+            response(data={"name": "a.bin", "size": 1}),
+        ]
+    )
+    respx.post("http://openlist/api/fs/list").mock(
+        side_effect=[
+            response(data={"content": []}),
+            response(data={"content": []}),
+            response(data={"content": [{"name": "a.bin"}], "total": 1}),
+        ]
+    )
+    delays: list[float] = []
+
+    async def record(delay: float) -> None:
+        delays.append(delay)
+
+    client = httpx.AsyncClient()
+    adapter = OpenListEndpoint(
+        "ep_1",
+        "http://openlist",
+        "/",
+        token="token",
+        client=client,
+        verify_writes=True,
+        poll_interval=1.0,
+        consistency_timeout=5.0,
+        sleep=record,
+    )
+    try:
+        await adapter.upload(source, "/a.bin")
+    finally:
+        await client.aclose()
+
+    assert delays == pytest.approx([0.1, 0.2])
 
 
 @respx.mock
@@ -540,3 +608,62 @@ async def test_move_destination_directory_timeout() -> None:
         await client.aclose()
 
     assert error.value.code is ErrorCode.CONSISTENCY_TIMEOUT
+
+
+@respx.mock
+async def test_direct_playback_url_swaps_proxy_for_download_endpoint() -> None:
+    respx.post("http://openlist/api/fs/get").mock(
+        return_value=response(
+            data={"name": "a.mkv", "raw_url": "/p/a.mkv", "sign": "sig:0"}
+        )
+    )
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client)
+    try:
+        url = await adapter.direct_playback_url("/a.mkv")
+    finally:
+        await client.aclose()
+
+    assert url == "http://openlist/d/a.mkv?sign=sig%3A0"
+
+
+@respx.mock
+async def test_direct_playback_url_keeps_provider_url() -> None:
+    respx.post("http://openlist/api/fs/get").mock(
+        return_value=response(
+            data={
+                "name": "a.mkv",
+                "raw_url": "https://provider.example/p/a.mkv?token=x",
+                "sign": "sig:0",
+            }
+        )
+    )
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client)
+    try:
+        url = await adapter.direct_playback_url("/a.mkv")
+    finally:
+        await client.aclose()
+
+    assert url == "https://provider.example/p/a.mkv?token=x"
+
+
+@respx.mock
+async def test_direct_playback_url_preserves_existing_signature() -> None:
+    respx.post("http://openlist/api/fs/get").mock(
+        return_value=response(
+            data={
+                "name": "a.mkv",
+                "raw_url": "/d/a.mkv?sign=already",
+                "sign": "ignored",
+            }
+        )
+    )
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client)
+    try:
+        url = await adapter.direct_playback_url("/a.mkv")
+    finally:
+        await client.aclose()
+
+    assert url == "http://openlist/d/a.mkv?sign=already"

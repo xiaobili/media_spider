@@ -29,7 +29,7 @@ async def test_capabilities(endpoint: LocalEndpoint) -> None:
     assert capabilities.list and capabilities.stat and capabilities.mkdir
     assert capabilities.hash is True
     assert capabilities.playback_url is False
-    assert capabilities.concurrency_limit == 4
+    assert capabilities.concurrency_limit == 16
 
 
 async def test_list_dir_sorted_and_paginated(endpoint: LocalEndpoint) -> None:

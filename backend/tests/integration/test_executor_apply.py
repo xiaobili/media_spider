@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from app.db.models import (
     Library,
     MediaFile,
     MediaItem,
+    NamingTemplate,
 )
 from app.db.session import Database
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
@@ -31,6 +33,55 @@ def write(path: Path, content: bytes = b"video", mtime_ms: int = 1_700_000_000_0
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     os.utime(path, ns=(mtime_ms * 1_000_000, mtime_ms * 1_000_000))
+
+
+class CountingLocalEndpoint(LocalEndpoint):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.capabilities_calls = 0
+
+    async def capabilities(self, refresh: bool = False):
+        self.capabilities_calls += 1
+        return await super().capabilities(refresh)
+
+
+class SlowLocalEndpoint(LocalEndpoint):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.active = 0
+        self.max_active = 0
+
+    async def write_text(
+        self, target: str, content: str, *, overwrite: bool = False
+    ) -> None:
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.05)
+            await super().write_text(target, content, overwrite=overwrite)
+        finally:
+            self.active -= 1
+
+
+class SlowMkdirEndpoint(LocalEndpoint):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.active = 0
+        self.max_active = 0
+        self.parent_missing: list[str] = []
+
+    async def mkdir(self, path: str) -> None:
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        fs_path = self._fs_path(path)
+        # "/Movies/d1" is depth one and its parent may itself be new.
+        if path.count("/") > 2 and not fs_path.parent.exists():
+            self.parent_missing.append(path)
+        try:
+            await asyncio.sleep(0.05)
+            await super().mkdir(path)
+        finally:
+            self.active -= 1
 
 
 async def seed(database: Database, media: Path) -> str:
@@ -244,6 +295,273 @@ async def test_write_text_overwrite_creates_backup(
     assert backup_count == 1
     assert operations[0].inverse_json["kind"] == "restore_backup"
     assert operations[0].status == "applied"
+    assert operations[0].payload_json["written_size"] == len(b"<movie/>")
+    assert isinstance(operations[0].payload_json["written_mtime_ms"], int)
+
+
+async def test_apply_fetches_capabilities_once_per_endpoint(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, library.endpoint_id)  # type: ignore[union-attr]
+        changeset = ChangeSet(
+            library_id=library_id, status="planned", policy="review_all", stats_json={}
+        )
+        db.add(changeset)
+        await db.flush()
+        for index in range(3):
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    item_id=None,
+                    kind="write_text",
+                    role="nfo",
+                    target_path=f"/泥面人/{index}.nfo",
+                    payload_json={"content": "<movie/>"},
+                    status="pending",
+                )
+            )
+        await db.commit()
+        changeset_id = changeset.id
+    assert library is not None and endpoint is not None
+
+    adapter = CountingLocalEndpoint(
+        endpoint.id, endpoint.base_url or "", endpoint.root_path
+    )
+    executor = ChangesetExecutor(
+        database,
+        library,
+        endpoint,
+        adapter,
+        BackupStore(database, tmp_path / "backups"),
+        WriteCoordinator(),
+    )
+    await executor.apply(changeset_id)
+
+    assert adapter.capabilities_calls == 1
+
+
+async def test_apply_honors_library_write_concurrency_above_endpoint_default(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.write_concurrency = 8
+        endpoint = await db.get(Endpoint, library.endpoint_id)
+        changeset = ChangeSet(
+            library_id=library_id, status="planned", policy="review_all", stats_json={}
+        )
+        db.add(changeset)
+        await db.flush()
+        for index in range(8):
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    item_id=None,
+                    kind="write_text",
+                    role="nfo",
+                    target_path=f"/并发/{index}.nfo",
+                    payload_json={"content": "<movie/>"},
+                    status="pending",
+                )
+            )
+        await db.commit()
+        changeset_id = changeset.id
+    assert endpoint is not None
+
+    adapter = SlowLocalEndpoint(
+        endpoint.id, endpoint.base_url or "", endpoint.root_path
+    )
+    executor = ChangesetExecutor(
+        database,
+        library,
+        endpoint,
+        adapter,
+        BackupStore(database, tmp_path / "backups"),
+        WriteCoordinator(),
+    )
+    await executor.apply(changeset_id)
+
+    # The endpoint hard cap is 16 and the library asks for 8; the old fixed
+    # endpoint default of 4 must not silently clamp the library setting.
+    assert 5 <= adapter.max_active <= 8
+
+
+async def test_apply_creates_mkdir_layers_concurrently(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.write_concurrency = 4
+        endpoint = await db.get(Endpoint, library.endpoint_id)
+        changeset = ChangeSet(
+            library_id=library_id, status="planned", policy="review_all", stats_json={}
+        )
+        db.add(changeset)
+        await db.flush()
+        for target in ("/d1", "/d1/a", "/d1/b", "/d1/a/x", "/d1/b/y"):
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    item_id=None,
+                    kind="mkdir",
+                    role=None,
+                    target_path=target,
+                    payload_json={},
+                    status="pending",
+                )
+            )
+        await db.commit()
+        changeset_id = changeset.id
+    assert endpoint is not None
+
+    adapter = SlowMkdirEndpoint(
+        endpoint.id, endpoint.base_url or "", endpoint.root_path
+    )
+    executor = ChangesetExecutor(
+        database,
+        library,
+        endpoint,
+        adapter,
+        BackupStore(database, tmp_path / "backups"),
+        WriteCoordinator(),
+    )
+    await executor.apply(changeset_id)
+
+    # Siblings in one depth layer overlap; no child starts before its parent.
+    assert adapter.max_active >= 2
+    assert adapter.parent_missing == []
+    for target in ("d1", "d1/a", "d1/b", "d1/a/x", "d1/b/y"):
+        assert (media / "Movies" / target).is_dir()
+
+
+async def seed_tv(database: Database, media: Path, template: str) -> str:
+    async with database.session_factory() as db:
+        endpoint = Endpoint(name="local-tv", kind="local", base_url=str(media), root_path="/")
+        db.add(endpoint)
+        await db.flush()
+        naming = NamingTemplate(name="flat", media_type="tv", template=template)
+        db.add(naming)
+        await db.flush()
+        library = Library(
+            name="TV",
+            endpoint_id=endpoint.id,
+            root_path="/TV",
+            media_type="tv",
+            naming_template_id=naming.id,
+            write_concurrency=2,
+            scan_options_json={"min_size_mb": 0},
+        )
+        db.add(library)
+        await db.commit()
+        return library.id
+
+
+async def add_show(
+    database: Database, library_id: str, *, name: str, video_path: str
+) -> tuple[str, str, str]:
+    """Seed a tv / season / episode tree plus the episode's video file."""
+    async with database.session_factory() as db:
+        top = MediaItem(
+            library_id=library_id,
+            kind="tv",
+            source_path=f"/{name}",
+            parsed_title=name,
+            status="matched",
+            metadata_json={"title": name},
+            confidence=90,
+        )
+        db.add(top)
+        await db.flush()
+        season = MediaItem(
+            library_id=library_id,
+            parent_id=top.id,
+            kind="season",
+            source_path=f"/{name}/Season 01",
+            season=1,
+            status="matched",
+        )
+        db.add(season)
+        await db.flush()
+        episode = MediaItem(
+            library_id=library_id,
+            parent_id=season.id,
+            kind="episode",
+            source_path=video_path,
+            season=1,
+            episode_start=1,
+            episode_end=1,
+            status="matched",
+            confidence=90,
+        )
+        db.add(episode)
+        await db.flush()
+        db.add(
+            MediaFile(
+                item_id=episode.id,
+                path=video_path,
+                role="video",
+                size=5,
+                mtime_ms=1_700_000_000_000,
+                last_seen_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+        return top.id, season.id, episode.id
+
+
+async def test_apply_flat_template_updates_paths_without_unique_conflict(
+    database: Database, tmp_path: Path
+) -> None:
+    """A template without a season directory must not collide with the show path.
+
+    Seasons have no directory of their own in a flat layout, so writing the
+    episode's parent directory onto the season item would duplicate the tv
+    item's ``source_path`` and violate the unique index.
+    """
+    media = tmp_path / "media"
+    write(media / "TV" / "Show" / "Season 01" / "old.mkv")
+    template = (
+        '{{ title }}/{{ title }} - S{{ "%02d"|format(season) }}'
+        'E{{ "%02d"|format(episode) }}{{ ext }}'
+    )
+    library_id = await seed_tv(database, media, template)
+    _, season_id, episode_id = await add_show(
+        database,
+        library_id,
+        name="Show",
+        video_path="/Show/Season 01/old.mkv",
+    )
+    changeset_id = await plan(database, library_id)
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    target = media / "TV" / "Show" / "Show - S01E01.mkv"
+    assert target.exists()
+    async with database.session_factory() as db:
+        changeset = await db.get(ChangeSet, changeset_id)
+        season = await db.get(MediaItem, season_id)
+        episode = await db.get(MediaItem, episode_id)
+        operations = await get_operations(db, changeset_id)
+    assert changeset is not None and changeset.status == "applied"
+    assert all(op.status == "applied" for op in operations)
+    assert episode is not None and episode.source_path == "/Show/Show - S01E01.mkv"
+    # The season keeps its old directory until the next scan reconciles the
+    # flat hierarchy; it must not steal the show's path.
+    assert season is not None and season.source_path == "/Show/Season 01"
 
 
 async def test_recover_interrupted_changesets(

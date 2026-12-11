@@ -31,13 +31,50 @@ const settingsQuery = useSettingsQuery()
 const endpoints = computed(() => endpointsQuery.data.value?.items ?? [])
 const templates = computed(() => settingsQuery.data.value?.templates ?? [])
 
-const steps = ['基本信息', '来源端点', '整理规则', '调度与确认'] as const
+const steps = ['基本信息', '来源端点', '整理规则', 'STRM 与落点', '调度与确认'] as const
 const step = shallowRef(0)
 const pending = shallowRef(false)
 const endpointModalOpen = shallowRef(false)
 const form = reactive<LibraryFormState>(emptyLibraryForm())
 const errors = reactive<Record<string, string>>({})
 const editing = computed(() => Boolean(props.library))
+const STRM_SAMPLE_URL = 'http://mediaspider.local/api/stream/ms_demo_token'
+const STRM_PLACEHOLDER = '{{ playback_url }}'
+const strmPreview = computed(() =>
+  form.contentTemplate.replaceAll('{{ playback_url }}', STRM_SAMPLE_URL),
+)
+const mirrorEnabled = computed({
+  get: () => Boolean(form.mirror),
+  set: (enabled: boolean) => {
+    form.mirror = enabled ? defaultMirrorTarget() : null
+  },
+})
+const mirrorFallbackHint = computed(() =>
+  form.strmEnabled && form.strmTargets.length
+    ? '未配置独立镜像目录：NFO / 海报会跟随 STRM 输出目标写入。'
+    : '未配置镜像目录：NFO / 海报只会写入源目录。',
+)
+
+function isSourceTarget(target: { endpoint_id: string; root_path: string }): boolean {
+  return (
+    target.endpoint_id === form.endpointId &&
+    target.root_path.trim() === form.rootPath
+  )
+}
+
+function defaultMirrorTarget(): { endpoint_id: string; root_path: string } {
+  const strmTarget = form.strmTargets.find((target) => !isSourceTarget(target))
+  if (strmTarget) {
+    return { endpoint_id: strmTarget.endpoint_id, root_path: strmTarget.root_path }
+  }
+  return { endpoint_id: form.endpointId, root_path: form.rootPath }
+}
+
+function useFirstStrmTargetAsMirror(): void {
+  const target = form.strmTargets[0]
+  if (!target) return
+  form.mirror = { endpoint_id: target.endpoint_id, root_path: target.root_path }
+}
 
 function clearErrors(): void {
   for (const key of Object.keys(errors)) delete errors[key]
@@ -78,6 +115,19 @@ function validateStep(): boolean {
     for (const key of ['autoThreshold', 'reviewThreshold', 'writeConcurrency']) {
       if (all[key]) errors[key] = all[key]
     }
+  } else if (step.value === 3) {
+    const all = validateLibraryForm(form)
+    for (const [key, message] of Object.entries(all)) {
+      if (
+        key === 'contentTemplate' ||
+        key === 'mirror' ||
+        key.startsWith('mirror') ||
+        key === 'strmTargets' ||
+        key.startsWith('strmTargets.')
+      ) {
+        errors[key] = message
+      }
+    }
   } else {
     const all = validateLibraryForm(form)
     if (all.cron) errors.cron = all.cron
@@ -102,6 +152,33 @@ function close(): void {
 function chooseType(type: LibraryFormState['mediaType']): void {
   if (editing.value) return
   form.mediaType = type
+}
+
+function ensureStrmTarget(): void {
+  if (!form.strmEnabled) return
+  if (!form.strmTargets.length) {
+    form.strmTargets.push({
+      endpoint_id: form.endpointId,
+      root_path: form.rootPath,
+    })
+  }
+  if (form.metadataTarget !== 'source' && !form.mirror) {
+    const target = form.strmTargets.find((entry) => !isSourceTarget(entry))
+    if (target) {
+      form.mirror = {
+        endpoint_id: target.endpoint_id,
+        root_path: target.root_path,
+      }
+    }
+  }
+}
+
+function addStrmTarget(): void {
+  form.strmTargets.push({ endpoint_id: form.endpointId, root_path: '' })
+}
+
+function removeStrmTarget(index: number): void {
+  form.strmTargets.splice(index, 1)
 }
 
 async function save(): Promise<void> {
@@ -258,7 +335,7 @@ async function save(): Promise<void> {
             <label class="field">
               <span>写并发数</span>
               <input v-model="form.writeConcurrency" class="input input-bordered" inputmode="numeric" />
-              <span class="hint">默认 4；实际受端点上限约束。</span>
+              <span class="hint">默认 4，范围 1–16；按条目并发，条目内保序。</span>
               <span v-if="errors.writeConcurrency" class="field-error">{{ errors.writeConcurrency }}</span>
             </label>
             <label class="field">
@@ -268,7 +345,175 @@ async function save(): Promise<void> {
                 <option value="mirror">镜像目录</option>
                 <option value="both">两者</option>
               </select>
+              <span class="hint">
+                镜像 / 两者会在下一步配置镜像目录；未单独配置时 NFO / 海报跟随 STRM 输出目标。
+              </span>
             </label>
+          </div>
+
+          <div v-else-if="step === 3" class="grid gap-3">
+            <div class="rounded-xl border border-white/8 bg-base-300 p-3">
+              <label class="flex items-start justify-between gap-3">
+                <span class="min-w-0">
+                  <span class="block text-xs font-semibold text-base-content/80">生成 STRM 文件</span>
+                  <span class="hint block">
+                    为每个电影 / 单集写入一个 .strm，让 Emby / Jellyfin 直接播放 OpenList 内容。
+                    未配置输出目标时不会生成 STRM。
+                  </span>
+                </span>
+                <input
+                  v-model="form.strmEnabled"
+                  type="checkbox"
+                  class="toggle toggle-primary toggle-sm"
+                  aria-label="生成 STRM 文件"
+                  @change="ensureStrmTarget"
+                />
+              </label>
+            </div>
+
+            <template v-if="form.strmEnabled">
+              <div class="field">
+                <span>输出目标</span>
+                <div
+                  v-for="(target, index) in form.strmTargets"
+                  :key="index"
+                  class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-start gap-2 max-sm:grid-cols-1"
+                >
+                  <select
+                    v-model="target.endpoint_id"
+                    class="select select-bordered"
+                    :aria-label="`STRM 输出目标 ${index + 1} 的端点`"
+                  >
+                    <option value="" disabled>选择端点</option>
+                    <option v-for="endpoint in endpoints" :key="endpoint.id" :value="endpoint.id">
+                      {{ endpoint.name }} · {{ endpoint.kind }}
+                    </option>
+                  </select>
+                  <div>
+                    <input
+                      v-model="target.root_path"
+                      class="input input-bordered mono"
+                      placeholder="/STRM/Movies"
+                      :aria-label="`STRM 输出目标 ${index + 1} 的根路径`"
+                    />
+                    <span
+                      v-if="errors[`strmTargets.${index}.endpointId`]"
+                      class="field-error"
+                    >
+                      {{ errors[`strmTargets.${index}.endpointId`] }}
+                    </span>
+                    <span
+                      v-if="errors[`strmTargets.${index}.rootPath`]"
+                      class="field-error"
+                    >
+                      {{ errors[`strmTargets.${index}.rootPath`] }}
+                    </span>
+                  </div>
+                  <button
+                    class="btn btn-ghost btn-sm btn-square text-error"
+                    type="button"
+                    aria-label="移除输出目标"
+                    @click="removeStrmTarget(index)"
+                  >
+                    <Icon name="trash" :size="15" />
+                  </button>
+                </div>
+                <span v-if="errors.strmTargets" class="field-error">{{ errors.strmTargets }}</span>
+                <span class="hint">STRM 文件名沿用视频命名，内容写入所选端点的根路径下。</span>
+                <div>
+                  <button class="btn btn-outline btn-sm" type="button" @click="addStrmTarget">
+                    <Icon name="plus" :size="14" /> 添加输出目标
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
+                <label class="field">
+                  <span>播放地址策略</span>
+                  <select v-model="form.urlStrategy" class="select select-bordered">
+                    <option value="resolver">resolver · 固定重定向（推荐）</option>
+                    <option value="direct">direct · 端点直链</option>
+                  </select>
+                  <span class="hint">
+                    resolver 写入本服务固定地址，播放时再 302 到当前播放链接；
+                    需要配置 MEDIASPIDER_PUBLIC_BASE_URL，否则回退为相对地址。
+                  </span>
+                </label>
+                <label class="field">
+                  <span>内容模板</span>
+                  <textarea
+                    v-model="form.contentTemplate"
+                    class="textarea textarea-bordered mono min-h-24"
+                    rows="3"
+                    aria-label="STRM 内容模板"
+                  ></textarea>
+                  <span class="hint">必须包含 {{ STRM_PLACEHOLDER }} 占位符。</span>
+                  <span v-if="errors.contentTemplate" class="field-error">{{ errors.contentTemplate }}</span>
+                </label>
+              </div>
+
+              <div class="rounded-xl border border-white/8 bg-base-300 p-3">
+                <span class="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-base-content/40">
+                  内容预览
+                </span>
+                <pre class="mono mt-1.5 whitespace-pre-wrap break-all text-[11.5px] text-base-content/60">{{ strmPreview }}</pre>
+              </div>
+            </template>
+
+            <div
+              v-if="form.metadataTarget !== 'source'"
+              class="grid gap-2.5 rounded-xl border border-white/8 bg-base-300 p-3"
+            >
+              <label class="flex items-start justify-between gap-3">
+                <span class="min-w-0">
+                  <span class="block text-xs font-semibold text-base-content/80">元数据镜像目录</span>
+                  <span class="hint block">
+                    NFO / 海报写入镜像目录。Emby 指向 STRM 目录时建议开启，或直接使用 STRM 目标。
+                  </span>
+                </span>
+                <input
+                  v-model="mirrorEnabled"
+                  type="checkbox"
+                  class="toggle toggle-primary toggle-sm"
+                  aria-label="写入元数据镜像目录"
+                />
+              </label>
+
+              <template v-if="form.mirror">
+                <div class="grid grid-cols-2 gap-2 max-sm:grid-cols-1">
+                  <select
+                    v-model="form.mirror.endpoint_id"
+                    class="select select-bordered"
+                    aria-label="元数据镜像端点"
+                  >
+                    <option value="" disabled>选择端点</option>
+                    <option v-for="endpoint in endpoints" :key="endpoint.id" :value="endpoint.id">
+                      {{ endpoint.name }} · {{ endpoint.kind }}
+                    </option>
+                  </select>
+                  <input
+                    v-model="form.mirror.root_path"
+                    class="input input-bordered mono"
+                    placeholder="/Mirror/Movies"
+                    aria-label="元数据镜像根路径"
+                  />
+                </div>
+                <span v-if="errors.mirrorEndpointId" class="field-error">{{ errors.mirrorEndpointId }}</span>
+                <span v-if="errors.mirrorRootPath" class="field-error">{{ errors.mirrorRootPath }}</span>
+                <div>
+                  <button
+                    class="btn btn-outline btn-sm"
+                    type="button"
+                    :disabled="!form.strmTargets.length"
+                    @click="useFirstStrmTargetAsMirror"
+                  >
+                    <Icon name="copy" :size="14" /> 使用第一个 STRM 目标
+                  </button>
+                </div>
+              </template>
+              <span v-else-if="errors.mirror" class="field-error">{{ errors.mirror }}</span>
+              <span v-else class="hint">{{ mirrorFallbackHint }}</span>
+            </div>
           </div>
 
           <div v-else class="grid gap-3">
@@ -313,6 +558,8 @@ async function save(): Promise<void> {
                 <dt class="text-base-content/40">根路径</dt><dd class="mono">{{ form.rootPath }}</dd>
                 <dt class="text-base-content/40">策略</dt><dd>{{ form.policy === 'auto' ? `自动应用 ≥ ${form.autoThreshold}` : '全部审核' }}</dd>
                 <dt class="text-base-content/40">写并发</dt><dd>{{ form.writeConcurrency || '4' }}</dd>
+                <dt class="text-base-content/40">元数据</dt><dd>{{ { source: '源目录', mirror: '镜像目录', both: '源 + 镜像' }[form.metadataTarget] }}{{ form.mirror ? ' · 已配置镜像' : '' }}</dd>
+                <dt class="text-base-content/40">STRM</dt><dd>{{ form.strmEnabled ? `${form.strmTargets.length} 个输出目标 · ${form.urlStrategy}` : '不生成' }}</dd>
               </dl>
             </div>
           </div>

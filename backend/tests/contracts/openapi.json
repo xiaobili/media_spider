@@ -5943,6 +5943,41 @@
         ]
       }
     },
+    "/api/settings/templates/{template_id}": {
+      "delete": {
+        "operationId": "delete_template_api_settings_templates__template_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "template_id",
+            "required": true,
+            "schema": {
+              "title": "Template Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Template",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/stream/{token}": {
       "get": {
         "operationId": "stream_redirect_api_stream__token__get",

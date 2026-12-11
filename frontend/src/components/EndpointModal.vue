@@ -43,12 +43,16 @@ async function submit(): Promise<void> {
   }
   pending.value = true
   try {
+    const credentials: Record<string, string> = {}
+    if (form.kind === 'openlist' && form.token.trim()) {
+      credentials.token = form.token.trim()
+    }
     const payload: EndpointCreateDTO = {
       name: form.name.trim(),
       kind: form.kind,
       base_url: form.baseUrl.trim(),
       root_path: form.rootPath.trim() || '/',
-      credentials: form.token.trim() ? { token: form.token.trim() } : null,
+      credentials: Object.keys(credentials).length ? credentials : null,
       enabled: true,
     }
     const endpoint = await apiRequest<EndpointDTO>('/api/endpoints', {

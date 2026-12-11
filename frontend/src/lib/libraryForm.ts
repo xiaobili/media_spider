@@ -21,6 +21,7 @@ export interface LibraryFormState {
   templateId: string
   metadataTarget: FormMetadataTarget
   mirror: { endpoint_id: string; root_path: string } | null
+  strmEnabled: boolean
   strmTargets: Array<{ endpoint_id: string; root_path: string }>
   urlStrategy: 'direct' | 'resolver'
   contentTemplate: string
@@ -43,6 +44,7 @@ export function emptyLibraryForm(): LibraryFormState {
     templateId: '',
     metadataTarget: 'both',
     mirror: null,
+    strmEnabled: false,
     strmTargets: [],
     urlStrategy: 'resolver',
     contentTemplate: '{{ playback_url }}\n',
@@ -65,8 +67,13 @@ export function formFromLibrary(library: LibraryDTO): LibraryFormState {
     writeConcurrency: String(library.write_concurrency),
     templateId: library.naming_template_id ?? '',
     metadataTarget: library.strm_options.metadata_target ?? 'both',
-    mirror: library.strm_options.mirror ?? null,
-    strmTargets: library.strm_options.strm_targets ?? [],
+    mirror: library.strm_options.mirror
+      ? { ...library.strm_options.mirror }
+      : null,
+    strmEnabled: (library.strm_options.strm_targets ?? []).length > 0,
+    strmTargets: (library.strm_options.strm_targets ?? []).map((target) => ({
+      ...target,
+    })),
     urlStrategy: library.strm_options.url_strategy ?? 'resolver',
     contentTemplate:
       library.strm_options.content_template ?? '{{ playback_url }}\n',
@@ -111,14 +118,62 @@ export function validateLibraryForm(
   ) {
     errors.cron = '请填写 cron 表达式。'
   }
+
+  if (form.metadataTarget === 'mirror' && !form.mirror) {
+    errors.mirror = '元数据落点选择了镜像目录，请配置镜像端点与根路径。'
+  }
+  if (form.mirror) {
+    if (!form.mirror.endpoint_id) {
+      errors.mirrorEndpointId = '请选择镜像端点。'
+    }
+    const mirrorRoot = form.mirror.root_path.trim()
+    if (!mirrorRoot) {
+      errors.mirrorRootPath = '请填写镜像根路径。'
+    } else if (!mirrorRoot.startsWith('/')) {
+      errors.mirrorRootPath = '镜像根路径必须以 / 开头。'
+    }
+  }
+
+  if (form.strmEnabled) {
+    if (!form.strmTargets.length) {
+      errors.strmTargets = '请至少添加一个 STRM 输出目标。'
+    }
+    form.strmTargets.forEach((target, index) => {
+      if (!target.endpoint_id) {
+        errors[`strmTargets.${index}.endpointId`] = '请选择 STRM 输出端点。'
+      }
+      if (!target.root_path.trim()) {
+        errors[`strmTargets.${index}.rootPath`] = '请填写 STRM 输出根路径。'
+      } else if (!target.root_path.trim().startsWith('/')) {
+        errors[`strmTargets.${index}.rootPath`] = 'STRM 根路径必须以 / 开头。'
+      }
+    })
+    if (!form.contentTemplate.trim()) {
+      errors.contentTemplate = '请填写 STRM 内容模板。'
+    } else if (!form.contentTemplate.includes('{{ playback_url }}')) {
+      errors.contentTemplate =
+        '内容模板必须包含 {{ playback_url }} 占位符，否则播放器无法获得地址。'
+    }
+  }
+
   return errors
 }
 
 function strmOptions(form: LibraryFormState) {
   return {
     metadata_target: form.metadataTarget,
-    mirror: form.mirror,
-    strm_targets: form.strmTargets,
+    mirror: form.mirror
+      ? {
+          endpoint_id: form.mirror.endpoint_id,
+          root_path: form.mirror.root_path.trim(),
+        }
+      : null,
+    strm_targets: form.strmEnabled
+      ? form.strmTargets.map((target) => ({
+          endpoint_id: target.endpoint_id,
+          root_path: target.root_path.trim(),
+        }))
+      : [],
     url_strategy: form.urlStrategy,
     content_template: form.contentTemplate,
   }

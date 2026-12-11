@@ -355,6 +355,7 @@ class ChangeOp(Base):
         ),
         Index("idx_ops_changeset_status", "changeset_id", "status"),
         Index("idx_ops_item", "item_id"),
+        Index("idx_ops_kind_status_applied", "kind", "status", "applied_at"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True, default=_id("op_"))

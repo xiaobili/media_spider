@@ -192,6 +192,6 @@ def test_openlist_endpoint_probe_with_token(
 
     assert tested.status_code == 200
     assert tested.json()["ok"] is True
-    assert tested.json()["capabilities"]["concurrency_limit"] == 4
+    assert tested.json()["capabilities"]["concurrency_limit"] == 16
     assert refreshed.status_code == 200
     assert route.calls[0].request.headers["authorization"] == "openlist-token"

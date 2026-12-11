@@ -5,6 +5,7 @@ from pathlib import Path
 import httpx
 import respx
 from app.adapters.base import close_adapter
+from app.adapters.openlist import OpenListEndpoint
 from app.core.crypto import SecretCipher
 from app.core.secrets import set_secret_key
 from app.db.models import Endpoint, Library, MediaFile, MediaItem, Run
@@ -286,3 +287,57 @@ async def test_openlist_scan_plan_apply_undo(tmp_path: Path) -> None:
         assert restored is not None and restored.status == "undone"
     finally:
         await database.dispose()
+
+
+def test_build_adapter_reads_openlist_tuning() -> None:
+    set_secret_key("test-secret")
+    credentials = SecretCipher("test-secret").encrypt(
+        json.dumps(
+            {
+                "token": "t",
+                "poll_interval": "0.2",
+                "consistency_timeout": "12",
+            }
+        )
+    )
+    endpoint = Endpoint(
+        id="ep_tuning",
+        name="openlist",
+        kind="openlist",
+        base_url="http://openlist.local",
+        root_path="/",
+        credentials_enc=credentials,
+    )
+
+    adapter = build_adapter(endpoint)
+
+    assert isinstance(adapter, OpenListEndpoint)
+    assert adapter.concurrency_limit == 16
+    assert adapter.poll_interval == 0.2
+    assert adapter.consistency_timeout == 12.0
+
+
+def test_build_adapter_falls_back_on_invalid_tuning() -> None:
+    set_secret_key("test-secret")
+    credentials = SecretCipher("test-secret").encrypt(
+        json.dumps(
+            {
+                "token": "t",
+                "poll_interval": "-1",
+            }
+        )
+    )
+    endpoint = Endpoint(
+        id="ep_tuning_bad",
+        name="openlist",
+        kind="openlist",
+        base_url="http://openlist.local",
+        root_path="/",
+        credentials_enc=credentials,
+    )
+
+    adapter = build_adapter(endpoint)
+
+    assert isinstance(adapter, OpenListEndpoint)
+    assert adapter.concurrency_limit == 16
+    assert adapter.poll_interval == 1.0

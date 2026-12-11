@@ -36,10 +36,12 @@ RUN useradd --system --uid 10001 --create-home app \
 
 COPY --from=frontend /app/frontend/dist /app/static
 
-EXPOSE 8080
+# Default listen port; override at runtime with MEDIASPIDER_PORT.
+ARG MEDIASPIDER_PORT=8080
+EXPOSE ${MEDIASPIDER_PORT}
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3).status == 200 else 1)"
+    CMD python -c "import os,urllib.request,sys; port=os.environ.get('MEDIASPIDER_PORT','8080'); sys.exit(0 if urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=3).status == 200 else 1)"
 
 ENTRYPOINT ["docker-entrypoint.sh"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host \"${MEDIASPIDER_HOST:-0.0.0.0}\" --port \"${MEDIASPIDER_PORT:-8080}\" --proxy-headers"]

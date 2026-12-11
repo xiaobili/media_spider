@@ -614,6 +614,7 @@ score = 100 × (
 - 若 Emby 指向源目录（挂载 / 直接扫描），需要源目录元数据；
 - 若 Emby 指向 STRM 镜像，需要镜像目录元数据；
 - 两处都写成本很低（NFO / 海报很小），默认最稳。
+- 未单独配置 `mirror` 时，镜像落点自动回退到 STRM 输出目标，保证 Emby 扫描 STRM 目录时也能看到 NFO / 海报。
 
 ### 7.2 命名模板
 
@@ -717,7 +718,8 @@ class MediaEndpoint(Protocol):
   - 文件系统：列目录、取信息、创建目录、重命名、移动、复制、删除（仅撤销时删除新建文件）、流式上传、表单上传、附加文件操作查询。
   - 媒体：解析播放地址、STRM 模板 / 下载、媒体库与扫描路径（可选复用）。
 - 限流与重试：
-  - 每个端点独立并发上限（默认 4）。
+  - 写并发由媒体库 `write_concurrency` 配置（默认 4，范围 1–16）；端点侧硬上限为 16，作为多个媒体库共享端点时的总并发保护。
+  - 一致性轮询从 0.1s 指数退避到 `poll_interval`（默认 1s），总超时 `consistency_timeout`（默认 45s）。
   - 429 / 5xx 指数退避，最多 3 次；4xx 不重试，直接记录。
   - 瞬时 500（`object not found` / `upload proof fail` / `23008`）短重试 3 次；Quark 的最终一致性用轮询，不立即重传。
   - 大文件上传走流式接口，避免内存占用。
@@ -795,12 +797,12 @@ class MediaEndpoint(Protocol):
 - 端点在线、能力满足、配额 / 空间足够。
 - 本地路径在允许的根目录内，无路径穿越。
 
-预检结果写入 `change_ops.error` 或 `preflight_json`；预检失败的条目不进入执行。
+预检结果写入 `change_ops.error` 或 `preflight_json`；预检失败的条目不进入执行。只读检查按最多 8 个在途并发执行，返回顺序与操作顺序一致。
 
 ### 9.3 执行与恢复
 
-- 条目之间按媒体库 `write_concurrency` 并发（实际并发受端点上限封顶）；同一端点的多个媒体库共享端点级信号量，端点总并发不超过上限；同一媒体条目的操作成组、组内保持顺序，组内失败则尽力回滚该组已执行的操作，组间互不影响。
-- 计划阶段按目标路径去重 `mkdir`；并发下目标已存在（含 `code=403` / EEXIST）视为成功。
+- 条目之间按媒体库 `write_concurrency` 并发；同一端点的多个媒体库共享端点级信号量（硬上限 16），端点总并发不超过该上限；同一媒体条目的操作成组、组内保持顺序，组内失败则尽力回滚该组已执行的操作，组间互不影响。
+- 计划阶段按目标路径去重 `mkdir`；创建时按目录深度分层，父层完成后同层目录并行创建（撤销时反向）。并发下目标已存在（含 `code=403` / EEXIST）视为成功。
 - 每个操作独立短事务与状态 CAS；允许多个 `running` 操作并存。
 - 每个操作成功后立即写入 `inverse_json` 与 `applied_at`，避免进程崩溃后无法撤销。
 - 进程重启：
@@ -892,6 +894,7 @@ backend/
 | GET | `/api/settings` | 设置（密钥脱敏） |
 | PUT | `/api/settings/providers` | Provider 配置 |
 | PUT | `/api/settings/templates` | 命名模板 |
+| DELETE | `/api/settings/templates/{id}` | 删除命名模板 |
 | PUT | `/api/settings/emby` | Emby 配置 |
 | GET | `/api/health` | 健康检查 |
 
@@ -1022,11 +1025,12 @@ services:
   mediaspider:
     image: mediaspider:latest
     ports:
-      - "8080:8080"
+      - "${MEDIASPIDER_PORT:-8080}:${MEDIASPIDER_PORT:-8080}"
     volumes:
       - ./data:/data
       - /mnt/media:/media
     environment:
+      MEDIASPIDER_PORT: ${MEDIASPIDER_PORT:-8080}
       MEDIASPIDER_DATA_DIR: /data
       MEDIASPIDER_SECRET_KEY: ${MEDIASPIDER_SECRET_KEY}
     restart: unless-stopped

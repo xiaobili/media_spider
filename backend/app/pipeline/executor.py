@@ -18,7 +18,12 @@ from typing import Any
 import httpx
 from sqlalchemy import select
 
-from app.adapters.base import MediaEndpoint, build_endpoint_path, close_adapter
+from app.adapters.base import (
+    EndpointCapabilities,
+    MediaEndpoint,
+    build_endpoint_path,
+    close_adapter,
+)
 from app.core.time import utc_now_iso
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
@@ -31,6 +36,8 @@ from app.services.endpoint_service import build_adapter
 
 BACKUP_LIMIT_BYTES = 20 * 1024 * 1024
 DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024
+IMAGE_DOWNLOAD_ATTEMPTS = 3
+IMAGE_RETRY_STATUSES = {429, 500, 502, 503, 504}
 KIND_ORDER = {
     OpKind.MKDIR.value: 0,
     OpKind.RENAME.value: 1,
@@ -69,6 +76,7 @@ class WriteCoordinator:
 @dataclass(frozen=True, slots=True)
 class ApplyResult:
     inverse: dict[str, Any]
+    payload_updates: dict[str, Any] | None = None
 
 
 def _dirname(path: str) -> str:
@@ -103,6 +111,10 @@ class ChangesetExecutor:
         self._target_adapters: dict[str, MediaEndpoint] = {}
         self._target_roots: dict[str, str] = {}
         self._target_adapters_lock = asyncio.Lock()
+        self._capabilities: dict[str, EndpointCapabilities] = {}
+        self._image_client: httpx.AsyncClient | None = None
+        self._image_cache: dict[str, tuple[Path, int]] = {}
+        self._image_locks: dict[str, asyncio.Lock] = {}
 
     def _adapter_path(self, logical_path: str) -> str:
         return build_endpoint_path(
@@ -161,8 +173,27 @@ class ChangesetExecutor:
         adapters = list(self._target_adapters.values())
         self._target_adapters.clear()
         self._target_roots.clear()
+        self._capabilities.clear()
         for adapter in adapters:
             await close_adapter(adapter)
+
+    async def _close_clients(self) -> None:
+        await self._close_target_adapters()
+        await self._close_image_client()
+
+    async def _capabilities_for(
+        self, endpoint_id: str, adapter: MediaEndpoint
+    ) -> EndpointCapabilities:
+        """Capabilities of one endpoint, fetched once per apply run.
+
+        ``OpenListEndpoint.capabilities`` performs a live ``fs/list`` request,
+        so asking per operation adds one round trip to every write.
+        """
+        capabilities = self._capabilities.get(endpoint_id)
+        if capabilities is None:
+            capabilities = await adapter.capabilities(refresh=False)
+            self._capabilities[endpoint_id] = capabilities
+        return capabilities
 
     @staticmethod
     def _with_target(
@@ -199,30 +230,80 @@ class ChangesetExecutor:
         )
 
     async def _download_image(self, source_url: str) -> tuple[Path, int]:
-        """Download a poster image to a temp file; raise ExecutionError on failure."""
-        descriptor, name = tempfile.mkstemp(prefix=".mediaspider-poster-", suffix=".img")
-        temp_path = Path(name)
-        size = 0
-        try:
-            with os.fdopen(descriptor, "wb") as handle:
-                async with (
-                    httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client,
-                    client.stream("GET", source_url) as response,
-                ):
-                    if response.status_code != 200:
-                        raise ExecutionError(f"海报下载失败: HTTP {response.status_code}")
-                    content_type = response.headers.get("content-type", "")
-                    if not content_type.lower().startswith("image/"):
-                        raise ExecutionError(f"海报不是图片: {content_type or '未知类型'}")
-                    async for chunk in response.aiter_bytes(1024 * 1024):
-                        size += len(chunk)
-                        if size > DOWNLOAD_LIMIT_BYTES:
-                            raise ExecutionError("海报超过 20MB 上限")
-                        handle.write(chunk)
-        except BaseException:
+        """Download a poster once per run, retrying transient failures."""
+        cached = self._image_cache.get(source_url)
+        if cached is not None and cached[0].exists():
+            return cached
+        lock = self._image_locks.setdefault(source_url, asyncio.Lock())
+        async with lock:
+            cached = self._image_cache.get(source_url)
+            if cached is not None and cached[0].exists():
+                return cached
+            result = await self._download_image_once(source_url)
+            self._image_cache[source_url] = result
+            return result
+
+    async def _download_image_once(self, source_url: str) -> tuple[Path, int]:
+        client = self._image_client
+        if client is None:
+            client = httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=30.0,
+                limits=httpx.Limits(
+                    max_connections=8, max_keepalive_connections=8
+                ),
+            )
+            self._image_client = client
+        last_error = "未知错误"
+        for attempt in range(IMAGE_DOWNLOAD_ATTEMPTS):
+            descriptor, name = tempfile.mkstemp(
+                prefix=".mediaspider-poster-", suffix=".img"
+            )
+            temp_path = Path(name)
+            retry = False
+            try:
+                size = 0
+                with os.fdopen(descriptor, "wb") as handle:
+                    async with client.stream("GET", source_url) as response:
+                        if response.status_code in IMAGE_RETRY_STATUSES:
+                            retry = True
+                            last_error = f"HTTP {response.status_code}"
+                        elif response.status_code != 200:
+                            raise ExecutionError(
+                                f"海报下载失败: HTTP {response.status_code}"
+                            )
+                        else:
+                            content_type = response.headers.get("content-type", "")
+                            if not content_type.lower().startswith("image/"):
+                                raise ExecutionError(
+                                    f"海报不是图片: {content_type or '未知类型'}"
+                                )
+                            async for chunk in response.aiter_bytes(1024 * 1024):
+                                size += len(chunk)
+                                if size > DOWNLOAD_LIMIT_BYTES:
+                                    raise ExecutionError("海报超过 20MB 上限")
+                                handle.write(chunk)
+                            return temp_path, size
+            except httpx.TransportError as exc:
+                retry = True
+                last_error = str(exc) or exc.__class__.__name__
+            except BaseException:
+                await asyncio.to_thread(temp_path.unlink, missing_ok=True)
+                raise
             await asyncio.to_thread(temp_path.unlink, missing_ok=True)
-            raise
-        return temp_path, size
+            if retry and attempt + 1 < IMAGE_DOWNLOAD_ATTEMPTS:
+                await asyncio.sleep(0.5 * (2**attempt))
+        raise ExecutionError(f"海报下载失败: {last_error}")
+
+    async def _close_image_client(self) -> None:
+        client = self._image_client
+        self._image_client = None
+        for path, _ in set(self._image_cache.values()):
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+        self._image_cache.clear()
+        self._image_locks.clear()
+        if client is not None:
+            await client.aclose()
 
     async def apply(
         self, changeset_id: str, op_ids: Sequence[str] | None = None
@@ -235,6 +316,7 @@ class ChangesetExecutor:
         if not operations:
             return
         capabilities = await self.adapter.capabilities(refresh=False)
+        self._capabilities[self.endpoint.id] = capabilities
         endpoint_cap = max(1, int(capabilities.concurrency_limit))
         library_cap = max(1, min(self.library.write_concurrency, endpoint_cap))
         library_semaphore = self.coordinator.library_semaphore(
@@ -260,7 +342,7 @@ class ChangesetExecutor:
             )
             await self._finalize_apply(changeset_id)
         finally:
-            await self._close_target_adapters()
+            await self._close_clients()
 
     async def undo(
         self, changeset_id: str, op_ids: Sequence[str] | None = None
@@ -273,6 +355,7 @@ class ChangesetExecutor:
         if not operations:
             return
         capabilities = await self.adapter.capabilities(refresh=False)
+        self._capabilities[self.endpoint.id] = capabilities
         endpoint_cap = max(1, int(capabilities.concurrency_limit))
         library_cap = max(1, min(self.library.write_concurrency, endpoint_cap))
         library_semaphore = self.coordinator.library_semaphore(
@@ -300,7 +383,7 @@ class ChangesetExecutor:
             )
             await self._finalize_undo(changeset_id)
         finally:
-            await self._close_target_adapters()
+            await self._close_clients()
 
     async def _run_undo_group(
         self,
@@ -469,20 +552,28 @@ class ChangesetExecutor:
     ) -> None:
         """Create parents before writes; remove children before parents on undo.
 
-        Runs sequentially because OpenList mkdir is non-recursive and both
-        source and mirror/STRM directories may be nested.
+        Operations are grouped by path depth: every layer completes before the
+        next one starts, so parents exist before children, while siblings in
+        the same layer run concurrently under the write semaphores.
         """
         mkdir_ops = [op for op in operations if op.kind == OpKind.MKDIR.value]
-        ordered = sorted(
-            mkdir_ops,
-            key=lambda op: (op.target_path or "").count("/"),
-            reverse=undo,
-        )
-        for operation in ordered:
-            if undo:
-                await self._run_undo_group([operation], library_semaphore, endpoint_semaphore)
-            else:
-                await self._run_group([operation], library_semaphore, endpoint_semaphore)
+        by_depth: dict[int, list[ChangeOp]] = {}
+        for operation in mkdir_ops:
+            depth = (operation.target_path or "").count("/")
+            by_depth.setdefault(depth, []).append(operation)
+        for depth in sorted(by_depth, reverse=undo):
+            await asyncio.gather(
+                *(
+                    self._run_undo_group(
+                        [operation], library_semaphore, endpoint_semaphore
+                    )
+                    if undo
+                    else self._run_group(
+                        [operation], library_semaphore, endpoint_semaphore
+                    )
+                    for operation in by_depth[depth]
+                )
+            )
 
     async def _run_group(
         self,
@@ -502,7 +593,9 @@ class ChangesetExecutor:
         if not isinstance(endpoint_id, str) or not isinstance(path, str):
             raise ExecutionError("direct STRM 缺少播放信息")
         async with self.database.session_factory() as db:
-            url = await playback_service.resolve_playback_url(db, endpoint_id, path)
+            url = await playback_service.resolve_playback_url(
+                db, endpoint_id, path, prefer_direct=True
+            )
         template = payload.get("content_template")
         return strm_gen.render_strm_content(
             url, template if isinstance(template, str) else None
@@ -527,16 +620,23 @@ class ChangesetExecutor:
         except Exception as exc:
             await self._mark_failed(operation_id, str(exc) or exc.__class__.__name__)
             return
-        await self._mark_applied(operation_id, result.inverse)
+        await self._mark_applied(operation_id, result)
 
     async def _execute_apply(self, operation: ChangeOp) -> ApplyResult:
         payload = operation.payload_json or {}
         target_path = operation.target_path
         if target_path is None:
             raise ExecutionError("缺少目标路径")
-        adapter, target = await self._resolve_target(payload.get("target"), target_path)
-        capabilities = await adapter.capabilities(refresh=False)
         target_context = payload.get("target") if isinstance(payload.get("target"), dict) else None
+        target_endpoint_id = (
+            target_context.get("endpoint_id")
+            if isinstance(target_context, dict)
+            else None
+        )
+        if not isinstance(target_endpoint_id, str):
+            target_endpoint_id = self.endpoint.id
+        adapter, target = await self._resolve_target(target_context, target_path)
+        capabilities = await self._capabilities_for(target_endpoint_id, adapter)
 
         if operation.kind == OpKind.MKDIR.value:
             if not capabilities.mkdir:
@@ -604,27 +704,34 @@ class ChangesetExecutor:
             if existing is not None:
                 current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
                 if current == content.encode("utf-8"):
-                    return ApplyResult(inverse={"kind": "none"})
+                    return ApplyResult(
+                        inverse={"kind": "none"},
+                        payload_updates=self._written_target_state(existing),
+                    )
                 backup = await self.backup_store.create(
                     op_id=operation.id,
                     original_path=target_path,
                     data=current,
                 )
                 await adapter.write_text(target, content, overwrite=True)
+                written = await adapter.stat(target)
                 return ApplyResult(
                     inverse=self._restore_backup_inverse(
                         backup.id, target_path, target_context
-                    )
+                    ),
+                    payload_updates=self._written_target_state(written),
                 )
             await adapter.write_text(target, content)
             encoded = content.encode("utf-8")
+            written = await adapter.stat(target)
             return ApplyResult(
                 inverse=self._delete_inverse(
                     target_path,
                     target_context,
                     size=len(encoded),
                     sha256=hashlib.sha256(encoded).hexdigest(),
-                )
+                ),
+                payload_updates=self._written_target_state(written),
             )
 
         if operation.kind == OpKind.UPLOAD.value:
@@ -639,48 +746,53 @@ class ChangesetExecutor:
                 source_size = (await asyncio.to_thread(source_file.stat)).st_size
             else:
                 raise ExecutionError("upload 缺少 source_url 或 local_path")
-            try:
-                existing = await adapter.stat(target)
-                if existing is not None and existing.size == source_size:
-                    return ApplyResult(inverse={"kind": "none"})
-                if existing is not None:
-                    current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
-                    backup = await self.backup_store.create(
-                        op_id=operation.id,
-                        original_path=target_path,
-                        data=current,
-                    )
-                    await adapter.upload(source_file, target, overwrite=True)
-                    return ApplyResult(
-                        inverse=self._restore_backup_inverse(
-                            backup.id, target_path, target_context
-                        )
-                    )
-                await adapter.upload(source_file, target)
+            existing = await adapter.stat(target)
+            if existing is not None and existing.size == source_size:
+                return ApplyResult(inverse={"kind": "none"})
+            if existing is not None:
+                current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
+                backup = await self.backup_store.create(
+                    op_id=operation.id,
+                    original_path=target_path,
+                    data=current,
+                )
+                await adapter.upload(source_file, target, overwrite=True)
                 return ApplyResult(
-                    inverse=self._delete_inverse(
-                        target_path, target_context, size=source_size
+                    inverse=self._restore_backup_inverse(
+                        backup.id, target_path, target_context
                     )
                 )
-            finally:
-                if isinstance(source_url, str):
-                    await asyncio.to_thread(source_file.unlink, missing_ok=True)
+            await adapter.upload(source_file, target)
+            return ApplyResult(
+                inverse=self._delete_inverse(
+                    target_path, target_context, size=source_size
+                )
+            )
 
         raise ExecutionError(f"不支持的操作类型: {operation.kind}")
 
+    @staticmethod
+    def _written_target_state(info: Any) -> dict[str, Any]:
+        """Post-write size/mtime, recorded so preflight can skip without reading."""
+        if info is None:
+            return {"written_size": None, "written_mtime_ms": None}
+        return {"written_size": info.size, "written_mtime_ms": info.mtime_ms}
+
     async def _mark_applied(
-        self, operation_id: str, inverse: dict[str, Any]
+        self, operation_id: str, result: ApplyResult
     ) -> None:
         async with self.database.session_factory() as db:
             operation = await db.get(ChangeOp, operation_id)
             if operation is None:
                 return
             operation.status = OpStatus.APPLIED.value
-            operation.inverse_json = inverse
+            operation.inverse_json = result.inverse
             operation.applied_at = utc_now_iso()
             operation.error = None
             payload = dict(operation.payload_json or {})
             payload.pop("action", None)
+            if result.payload_updates:
+                payload.update(result.payload_updates)
             operation.payload_json = payload
             await self._update_db_paths(db, operation, forward=True)
             await db.commit()
@@ -750,11 +862,18 @@ class ChangesetExecutor:
     ) -> None:
         parent = await db.get(MediaItem, item.parent_id) if item.parent_id else None
         top: MediaItem | None = parent
+        show_dir = _show_dir(file_path)
         if parent is not None and parent.kind == ItemKind.SEASON.value:
-            parent.source_path = _dirname(file_path)
+            season_dir = _dirname(file_path)
+            # A template without a season directory places episodes directly
+            # under the show. The season then has no directory of its own, and
+            # reusing the show path would violate the unique item path index.
+            # Leave it in place; the next scan reconciles the flat hierarchy.
+            if season_dir != show_dir:
+                parent.source_path = season_dir
             top = await db.get(MediaItem, parent.parent_id) if parent.parent_id else None
         if top is not None and top.kind == ItemKind.TV.value:
-            top.source_path = _show_dir(file_path)
+            top.source_path = show_dir
 
     async def _finalize_apply(self, changeset_id: str) -> None:
         async with self.database.session_factory() as db:

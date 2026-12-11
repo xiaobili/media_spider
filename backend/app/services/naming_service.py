@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import NotFoundError, ValidationError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.db.models import Library, NamingTemplate
 from app.domain.enums import MediaType
 from app.domain.naming import (
@@ -118,6 +118,32 @@ async def upsert_templates(
 
     await db.commit()
     return await list_templates(db)
+
+
+async def delete_template(db: AsyncSession, template_id: str) -> None:
+    row = await db.get(NamingTemplate, template_id)
+    if row is None:
+        raise NotFoundError("命名模板不存在")
+
+    replacement: NamingTemplate | None = None
+    if row.is_default:
+        replacement = await db.scalar(
+            select(NamingTemplate)
+            .where(
+                NamingTemplate.media_type == row.media_type,
+                NamingTemplate.id != row.id,
+            )
+            .order_by(NamingTemplate.created_at, NamingTemplate.id)
+            .limit(1)
+        )
+        if replacement is None:
+            raise ConflictError("每种媒体类型至少保留一个命名模板")
+
+    await db.delete(row)
+    await db.flush()
+    if replacement is not None:
+        replacement.is_default = True
+    await db.commit()
 
 
 async def resolve_template(

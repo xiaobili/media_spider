@@ -67,6 +67,99 @@ describe('libraryForm', () => {
     })
   })
 
+  it('keeps STRM generation disabled by default', () => {
+    const form = {
+      ...emptyLibraryForm(),
+      name: 'Movies',
+      endpointId: 'ep_1',
+      rootPath: '/Movies',
+    }
+
+    expect(form.strmEnabled).toBe(false)
+    expect(form.strmTargets).toEqual([])
+    expect(libraryCreatePayload(form).strm_options?.strm_targets).toEqual([])
+  })
+
+  it('validates STRM targets and content template when enabled', () => {
+    const form = {
+      ...emptyLibraryForm(),
+      name: 'Movies',
+      endpointId: 'ep_1',
+      rootPath: '/Movies',
+      strmEnabled: true,
+      contentTemplate: 'no placeholder',
+    }
+
+    const errors = validateLibraryForm(form)
+    expect(errors.strmTargets).toBeTruthy()
+    expect(errors.contentTemplate).toBeTruthy()
+
+    const invalidTarget = {
+      ...form,
+      strmTargets: [{ endpoint_id: '', root_path: 'strm' }],
+      contentTemplate: '{{ playback_url }}\n',
+    }
+    const targetErrors = validateLibraryForm(invalidTarget)
+    expect(targetErrors['strmTargets.0.endpointId']).toBeTruthy()
+    expect(targetErrors['strmTargets.0.rootPath']).toBeTruthy()
+    expect(targetErrors.contentTemplate).toBeUndefined()
+  })
+
+  it('sends STRM targets only when generation is enabled', () => {
+    const base = {
+      ...emptyLibraryForm(),
+      name: 'Movies',
+      endpointId: 'ep_1',
+      rootPath: '/Movies',
+      strmTargets: [{ endpoint_id: 'ep_2', root_path: ' /STRM/Movies ' }],
+    }
+
+    const enabled = libraryCreatePayload({ ...base, strmEnabled: true })
+    expect(enabled.strm_options?.strm_targets).toEqual([
+      { endpoint_id: 'ep_2', root_path: '/STRM/Movies' },
+    ])
+
+    const disabled = libraryCreatePayload({ ...base, strmEnabled: false })
+    expect(disabled.strm_options?.strm_targets).toEqual([])
+  })
+
+  it('validates a configured metadata mirror', () => {
+    const base = {
+      ...emptyLibraryForm(),
+      name: 'Movies',
+      endpointId: 'ep_1',
+      rootPath: '/Movies',
+      metadataTarget: 'mirror' as const,
+    }
+
+    expect(validateLibraryForm(base).mirror).toBeTruthy()
+
+    const invalid = {
+      ...base,
+      mirror: { endpoint_id: '', root_path: 'mirror' },
+    }
+    const errors = validateLibraryForm(invalid)
+    expect(errors.mirrorEndpointId).toBeTruthy()
+    expect(errors.mirrorRootPath).toBeTruthy()
+    expect(errors.mirror).toBeUndefined()
+  })
+
+  it('trims the metadata mirror root path in the payload', () => {
+    const form = {
+      ...emptyLibraryForm(),
+      name: 'Movies',
+      endpointId: 'ep_1',
+      rootPath: '/Movies',
+      mirror: { endpoint_id: 'ep_2', root_path: ' /Mirror/Movies ' },
+    }
+
+    expect(libraryCreatePayload(form).strm_options?.mirror).toEqual({
+      endpoint_id: 'ep_2',
+      root_path: '/Mirror/Movies',
+    })
+    expect(libraryCreatePayload(emptyLibraryForm()).strm_options?.mirror).toBeNull()
+  })
+
   it('builds an update payload without endpoint or media type', () => {
     const library = {
       id: 'lib_1',
@@ -107,6 +200,7 @@ describe('libraryForm', () => {
     } as unknown as LibraryDTO
 
     const form = formFromLibrary(library)
+    expect(form.strmEnabled).toBe(true)
     const payload = libraryUpdatePayload(form)
     expect(payload).not.toHaveProperty('endpoint_id')
     expect(payload).not.toHaveProperty('media_type')

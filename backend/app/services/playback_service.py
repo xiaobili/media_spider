@@ -94,16 +94,29 @@ def verify_token(
 
 
 async def resolve_playback_url(
-    db: AsyncSession, endpoint_id: str, logical_path: str
+    db: AsyncSession,
+    endpoint_id: str,
+    logical_path: str,
+    *,
+    prefer_direct: bool = False,
 ) -> str:
-    """Resolve the current playback URL through the endpoint adapter."""
+    """Resolve the current playback URL through the endpoint adapter.
+
+    ``prefer_direct`` asks adapters that distinguish proxy and direct links to
+    return the direct download URL (OpenList ``/d/``) instead of a web-proxy
+    ``/p/`` URL. The signed resolver endpoint keeps the default behaviour.
+    """
     endpoint = await db.get(Endpoint, endpoint_id)
     if endpoint is None or not endpoint.enabled:
         raise NotFoundError("播放端点不存在或已禁用")
 
     adapter = build_adapter(endpoint)
     try:
-        url = await adapter.playback_url(logical_path)
+        direct_resolver = getattr(adapter, "direct_playback_url", None)
+        if prefer_direct and direct_resolver is not None:
+            url = await direct_resolver(logical_path)
+        else:
+            url = await adapter.playback_url(logical_path)
     finally:
         await close_adapter(adapter)
     if not url:

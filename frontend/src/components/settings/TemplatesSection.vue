@@ -46,6 +46,37 @@ function addTemplate(): void {
   selectedId.value = id
 }
 
+function removeRow(id: string): void {
+  rows.value = rows.value.filter((row) => row.id !== id)
+  if (selectedId.value === id) selectedId.value = rows.value[0]?.id ?? null
+}
+
+function deleteTemplate(): void {
+  const row = selected.value
+  if (!row) return
+  if (row.id.startsWith('draft_')) {
+    removeRow(row.id)
+    return
+  }
+  ui.openConfirm({
+    title: `删除模板「${row.name}」？`,
+    text: '使用该模板的媒体库将回落到该媒体类型的默认模板；删除后不可恢复。',
+    confirmLabel: '删除',
+    danger: true,
+    onConfirm: () => {
+      void (async () => {
+        try {
+          await apiRequest(`/api/settings/templates/${row.id}`, { method: 'DELETE' })
+          await queryClient.invalidateQueries({ queryKey: ['settings'] })
+          ui.pushToast('已删除模板', 'success')
+        } catch (error) {
+          ui.pushToast(error instanceof Error ? error.message : '删除模板失败', 'danger')
+        }
+      })()
+    },
+  })
+}
+
 async function save(): Promise<void> {
   try {
     await apiRequest('/api/settings/templates', {
@@ -114,10 +145,15 @@ async function save(): Promise<void> {
         <textarea v-model="selected.template" class="input textarea mono min-h-[120px]" rows="5"></textarea>
         <span class="hint">变量：title、original_title、year、season、episode、episode_title、ext、resolution、group</span>
       </label>
-      <label class="flex items-center gap-2 text-xs text-base-content/60">
-        <input v-model="selected.is_default" type="checkbox" class="checkbox checkbox-primary checkbox-sm" />
-        设为该媒体类型的默认模板
-      </label>
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <label class="flex items-center gap-2 text-xs text-base-content/60">
+          <input v-model="selected.is_default" type="checkbox" class="checkbox checkbox-primary checkbox-sm" />
+          设为该媒体类型的默认模板
+        </label>
+        <button class="btn btn-ghost btn-sm text-error" type="button" @click="deleteTemplate">
+          <Icon name="trash" :size="14" /> 删除模板
+        </button>
+      </div>
       <div class="rounded-xl border border-white/8 bg-[#0b0e13] p-3">
         <div class="mb-1 text-[10.5px] text-base-content/40">实时预览</div>
         <pre class="whitespace-pre-wrap break-words font-mono text-[11.5px] text-[#c8d4e2]">{{ previewTemplate(selected.template) }}</pre>

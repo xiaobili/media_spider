@@ -173,6 +173,112 @@ async def test_upload_poster_from_source_url(database: Database, tmp_path: Path)
     )
 
 
+async def test_upload_poster_retries_transient_download_error(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    mirror_media = tmp_path / "mirror"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    mirror_id = await add_mirror_endpoint(database, mirror_media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        source = target_context(library.endpoint_id, library.root_path)  # type: ignore[union-attr]
+    poster_url = "https://image.tmdb.org/t/p/original/poster-retry.jpg"
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/泥面人 (2026)/poster.jpg",
+                "payload": {
+                    "source": source,
+                    "target": target_context(mirror_id, "/Mirror/Movies"),
+                    "source_url": poster_url,
+                    "reason": "上传海报",
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    with respx.mock:
+        route = respx.get(poster_url).mock(
+            side_effect=[
+                httpx.ConnectError("boom"),
+                httpx.Response(
+                    200, content=PNG_BYTES, headers={"Content-Type": "image/jpeg"}
+                ),
+            ]
+        )
+        await executor.apply(changeset_id)
+
+    written = mirror_media / "Mirror" / "Movies" / "泥面人 (2026)" / "poster.jpg"
+    assert written.read_bytes() == PNG_BYTES
+    assert len(route.calls) == 2
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+    assert operation.status == "applied"
+
+
+async def test_upload_poster_downloads_same_url_once(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    mirror_media = tmp_path / "mirror"
+    write(media / "Movies" / "泥面人" / "old.mkv")
+    library_id = await seed(database, media)
+    mirror_id = await add_mirror_endpoint(database, mirror_media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        source = target_context(library.endpoint_id, library.root_path)  # type: ignore[union-attr]
+    poster_url = "https://image.tmdb.org/t/p/original/shared-poster.jpg"
+    target = target_context(mirror_id, "/Mirror/Movies")
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/A/poster.jpg",
+                "payload": {
+                    "source": source,
+                    "target": target,
+                    "source_url": poster_url,
+                    "reason": "上传海报",
+                },
+            },
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/B/poster.jpg",
+                "payload": {
+                    "source": source,
+                    "target": target,
+                    "source_url": poster_url,
+                    "reason": "上传海报",
+                },
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    with respx.mock:
+        route = respx.get(poster_url).mock(
+            return_value=httpx.Response(
+                200, content=PNG_BYTES, headers={"Content-Type": "image/jpeg"}
+            )
+        )
+        await executor.apply(changeset_id)
+
+    assert (mirror_media / "Mirror" / "Movies" / "A" / "poster.jpg").exists()
+    assert (mirror_media / "Mirror" / "Movies" / "B" / "poster.jpg").exists()
+    assert len(route.calls) == 1
+
+
 async def test_failed_download_does_not_block_other_ops(
     database: Database, tmp_path: Path
 ) -> None:
@@ -501,7 +607,14 @@ async def test_direct_strm_resolves_playback_url_at_apply(
 
     resolved: list[tuple[str, str]] = []
 
-    async def fake_resolve(_db: object, resolved_endpoint: str, path: str) -> str:
+    async def fake_resolve(
+        _db: object,
+        resolved_endpoint: str,
+        path: str,
+        *,
+        prefer_direct: bool = False,
+    ) -> str:
+        assert prefer_direct is True
         resolved.append((resolved_endpoint, path))
         return "http://openlist.local/d/Movies/A.mkv?sign=xyz"
 

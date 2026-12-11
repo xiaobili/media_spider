@@ -834,6 +834,7 @@ CREATE TABLE change_ops (
 );
 CREATE INDEX idx_ops_changeset_status ON change_ops(changeset_id, status);
 CREATE INDEX idx_ops_item ON change_ops(item_id);
+CREATE INDEX idx_ops_kind_status_applied ON change_ops(kind, status, applied_at);
 
 -- ========== 纠正、设置、备份 ==========
 CREATE TABLE overrides (
@@ -949,9 +950,18 @@ CREATE INDEX idx_backups_op ON backups(op_id);
   "kind": "openlist",
   "base_url": "http://192.168.1.8:5244",
   "root_path": "/",
-  "credentials": { "token": "..." }
+  "credentials": {
+    "token": "...",
+    "poll_interval": "1.0",
+    "consistency_timeout": "45"
+  }
 }
 ```
+
+- 写并发在媒体库上配置（`write_concurrency`，默认 `4`，范围 `1–16`）；端点只保留硬上限 `16` 作为多个媒体库共享端点时的总并发保护。
+- `poll_interval`：一致性轮询的最大间隔（秒），默认 `1.0`；实际间隔从 `0.1s` 指数退避到该值。
+- `consistency_timeout`：等待最终一致的总超时（秒），默认 `45`。
+- 非法或越界的调优值会回退到默认值，不影响端点创建。
 
 响应只返回 `credentials_configured: true`，不返回明文。
 
@@ -1237,6 +1247,7 @@ Cache-Control: no-cache
 | GET | `/api/settings` | 非密钥设置 + 密钥掩码 |
 | PUT | `/api/settings/providers` | Provider 密钥 / 优先级 |
 | PUT | `/api/settings/templates` | 命名模板 |
+| DELETE | `/api/settings/templates/{id}` | 删除命名模板 |
 | PUT | `/api/settings/emby` | Emby 配置 |
 | PUT | `/api/settings/notifications` | Webhook 通知配置 |
 | PUT | `/api/settings/general` | 日志级别、时区、清理策略 |
@@ -1777,6 +1788,7 @@ SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: 
 | GET | `/api/settings` | 200 | `SettingsDTO` |
 | PUT | `/api/settings/providers` | 200 | `ProviderConfigDTO[]` |
 | PUT | `/api/settings/templates` | 200 | `NamingTemplateDTO[]` |
+| DELETE | `/api/settings/templates/{id}` | 204 | 无 body |
 | PUT | `/api/settings/emby` | 200 | `EmbySettingsDTO` |
 | PUT | `/api/settings/general` | 200 | `GeneralSettingsDTO` |
 | GET | `/api/health` | 200 | `HealthDTO` |
@@ -2053,7 +2065,7 @@ Bangumi：
 
 - 视频：命名模板渲染目标路径。
 - 字幕：跟随视频同名。
-- NFO / 海报 / 背景：按 `metadata_target` 写入源目录 / 镜像目录 / 两者。
+- NFO / 海报 / 背景：按 `metadata_target` 写入源目录 / 镜像目录 / 两者；未配置 `mirror` 时，镜像落点回退为 `strm_targets`（与源目录相同则去重）。
 - STRM：按 `strm_targets` 生成；内容模板可配置。
 - 目录：按模板创建。
 
@@ -2067,7 +2079,7 @@ Bangumi：
 | `upload` | 海报 / 图片需要上传 |
 | `write_text` | NFO / STRM 需要写入 |
 
-同一目标路径只生成一个 `mkdir` 操作：计划阶段按 `target_path` 去重，避免同季多集并发创建同一目录。
+同一目标路径只生成一个 `mkdir` 操作：计划阶段按 `target_path` 去重，避免同季多集并发创建同一目录。执行时按目录深度分层，父层完成后同层并行创建；撤销时按相反层序删除。
 
 每个操作包含：
 
@@ -2093,8 +2105,8 @@ Bangumi：
 |---|---|
 | `rename` / `move` | 规范化后 `source_path == target_path` |
 | `mkdir` | 目标目录已存在 |
-| `write_text` | 目标存在且内容 hash 相同 |
-| `upload` | 目标存在且内容 hash / 大小 + Provider 版本一致 |
+| `write_text` | 目标存在且内容 hash 相同（比较时忽略易变的 `dateadded`） |
+| `upload` | 目标存在且同目标最近一次已应用的上传来自相同 Provider 图片 URL（内容 hash / 大小 + Provider 版本一致） |
 
 - 剔除后无剩余操作的电影 / 剧集不进入变更单。
 - `stats.skipped_noop` 记录剔除数量。
@@ -2116,6 +2128,7 @@ Bangumi：
 - 端点在线、能力满足、配额 / 空间足够。
 - 路径在允许根内，无穿越。
 - 本地磁盘空间足够。
+- 只读检查最多 8 个在途并发执行；目标存在性按目录批量 `list` 并缓存，未知错误回退到逐路径 `stat`。
 
 预检失败的操作不进入执行，记录 `error`。
 
@@ -2135,7 +2148,7 @@ Bangumi：
 #### 8.6.2 事务与幂等
 
 - 每个操作独立短事务：`pending` → `running`（CAS）→ 执行 I/O → `applied` + `inverse_json` + `applied_at`；并发执行时 CAS 防止重复执行。
-- 并发上限：单库并发 = `min(library.write_concurrency, endpoint.concurrency_limit)`；同一端点的所有媒体库共享 `endpoint_write_semaphores`，端点总在途写操作 ≤ `endpoint.concurrency_limit`。媒体库设置超过端点上限时按端点上限截断并记录警告。
+- 并发上限：单库并发 = `min(library.write_concurrency, endpoint.concurrency_limit)`；同一端点的所有媒体库共享 `endpoint_write_semaphores`，端点总在途写操作 ≤ `endpoint.concurrency_limit`。端点硬上限为 16，与媒体库上限一致。
 - 操作失败 → `failed` + error；不阻塞同变更单其他条目；变更单最终 `partially_applied`。
 - 幂等判断：
   - `rename` / `move`：目标存在且源不存在 → 视为已完成。
@@ -2143,6 +2156,7 @@ Bangumi：
   - `upload`：目标 hash / 大小一致 → 视为已完成；若上传因目标已存在失败但 hash / 大小一致，同样视为已完成。
   - `mkdir`：目录存在 → 视为已完成；并发下返回已存在（HTTP 200 + `code=403`（file exists）或 EEXIST）同样视为已完成，不记 `failed`。
 - 进程重启：`running` 操作重新预检；按幂等规则继续，不盲目重试。
+- DB 路径回写：视频移动后同步单集、季、剧集条目路径。模板不含季目录（单集直接位于剧集目录）时，季条目不再拥独立目录，保留原路径直到下一次扫描重整层级，避免与剧集条目共用 `source_path` 触发唯一约束。
 
 #### 8.6.3 覆盖写与 OpenList
 
@@ -2199,7 +2213,9 @@ class PlaybackUrlResolver(Protocol):
 
 策略：
 
-1. `direct`：直接使用 OpenList 解析出的播放地址。
+1. `direct`：直接使用 OpenList 解析出的播放地址。OpenList 若返回代理地址
+   `/p/<path>`，改写为下载直链 `/d/<path>`，并在缺少时附加响应中的 `sign`
+   查询参数；已是外部存储商直链的地址保持不变。
 2. `resolver`（推荐）：STRM 写固定地址 `GET /api/stream/{token}`，服务端实时解析并 302。
 
 - resolver 必须写入播放器可访问的**绝对** URL：配置 `MEDIASPIDER_PUBLIC_BASE_URL`
@@ -2275,10 +2291,10 @@ class EndpointCapabilities:
     hash: bool
     playback_url: bool
     driver: str
-    concurrency_limit: int = 4
+    concurrency_limit: int = 16
 ```
 
-`concurrency_limit` 是端点写并发的硬上限（默认 4），由适配器按 kind 提供，作为端点级写信号量容量。
+`concurrency_limit` 是端点写并发的硬上限（默认 16，与媒体库 `write_concurrency` 上限一致），由适配器按 kind 提供，作为端点级写信号量容量。
 
 ### 9.2 本地文件系统
 
@@ -2288,7 +2304,7 @@ class EndpointCapabilities:
 - 覆盖前备份到 `/data/backups/files/`。
 - 检查磁盘空间与权限。
 - hash：流式 SHA-256；可配置。
-- 写并发上限：`concurrency_limit = 4`（适配器常量，与 OpenList 一致）；实际并发受媒体库 `write_concurrency` 与端点级信号量共同限制。
+- 写并发上限：`concurrency_limit = 16`（适配器常量，与 OpenList 一致）；实际并发由媒体库 `write_concurrency` 决定，并受端点级信号量共同限制。
 - 大目录遍历：`scandir` 迭代；不一次性 `listdir`。
 
 ### 9.3 OpenList
@@ -2299,8 +2315,8 @@ class EndpointCapabilities:
   - token 失效自动重登一次。
 - 操作：列目录、get、mkdir、rename、move、copy、remove、流式上传、表单上传、播放地址解析。
 - 请求：
-  - 每个端点独立并发上限（默认 4），作为 `EndpointCapabilities.concurrency_limit` 由适配器提供。
-  - 该上限同时作为媒体库 `write_concurrency` 的封顶值与端点级写信号量容量；`write_concurrency` 超过时按此值截断。
+  - 每个端点独立并发上限（默认 16），作为 `EndpointCapabilities.concurrency_limit` 由适配器提供。
+  - 该上限同时作为媒体库 `write_concurrency` 的封顶值与端点级写信号量容量，与媒体库上限一致。
   - 429 / 5xx 指数退避，最多 3 次；4xx 不重试。
   - 检查业务 `code`，不能只看 HTTP 200。
 - 上传：
@@ -2391,7 +2407,7 @@ class ScrapeProvider(Protocol):
   - 同一媒体库的识别运行与应用互斥；
   - 全局运行数 ≤ 1（MVP）。
 - `library_write_semaphores: dict[library_id, asyncio.Semaphore]`：应用 / 撤销时在条目之间限制并发，容量 = `min(library.write_concurrency, endpoint.concurrency_limit)`，默认 4。
-- `endpoint_write_semaphores: dict[endpoint_id, asyncio.Semaphore]`：同一端点的所有写入共享，容量 = `endpoint.concurrency_limit`（默认 4）；每个写操作先获取库信号量，再获取端点信号量，保证端点总在途写操作 ≤ 上限。
+- `endpoint_write_semaphores: dict[endpoint_id, asyncio.Semaphore]`：同一端点的所有写入共享，容量 = `endpoint.concurrency_limit`（默认 16）；每个写操作先获取库信号量，再获取端点信号量，保证端点总在途写操作 ≤ 上限。
 - 端点读请求仍受各自并发上限约束；写操作不再使用 OpenList 默认的串行端点锁。
 - Provider 信号量独立于端点锁与写并发。
 

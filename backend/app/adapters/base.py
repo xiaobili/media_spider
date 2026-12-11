@@ -7,6 +7,11 @@ from typing import Protocol
 from app.core.paths import join_logical_path
 from app.domain.values import FileInfo
 
+# Mirrors the ``libraries.write_concurrency`` bound (1-16). The media library
+# owns the user-facing concurrency knob; endpoint capabilities only provide a
+# hard ceiling so several libraries sharing one endpoint cannot exceed it.
+MAX_ENDPOINT_CONCURRENCY = 16
+
 
 @dataclass(frozen=True, slots=True)
 class EndpointCapabilities:
@@ -21,7 +26,7 @@ class EndpointCapabilities:
     hash: bool
     playback_url: bool
     driver: str
-    concurrency_limit: int = 4
+    concurrency_limit: int = MAX_ENDPOINT_CONCURRENCY
 
 
 @dataclass(frozen=True, slots=True)

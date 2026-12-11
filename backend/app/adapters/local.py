@@ -7,7 +7,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from app.adapters.base import DirPage, EndpointCapabilities
+from app.adapters.base import (
+    MAX_ENDPOINT_CONCURRENCY,
+    DirPage,
+    EndpointCapabilities,
+)
 from app.core.paths import ensure_path_within_root, join_logical_path, normalize_logical_path
 from app.domain.values import FileInfo
 
@@ -44,7 +48,7 @@ class LocalEndpoint:
             hash=True,
             playback_url=False,
             driver="local",
-            concurrency_limit=4,
+            concurrency_limit=MAX_ENDPOINT_CONCURRENCY,
         )
 
     def _list_dir_sync(

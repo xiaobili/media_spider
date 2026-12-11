@@ -1,5 +1,7 @@
 """Planner: turn identified items + naming template into atomic operations."""
 
+import asyncio
+import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -11,8 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.adapters.base import MediaEndpoint, build_endpoint_path, close_adapter
 from app.core.errors import AppError, ValidationError
 from app.core.paths import join_logical_path, normalize_logical_path
-from app.db.models import Endpoint, Library, MediaFile, MediaItem
-from app.domain.enums import ItemKind, MediaType, OpKind
+from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
+from app.domain.enums import ItemKind, MediaType, OpKind, OpStatus
 from app.domain.naming import (
     DEFAULT_TEMPLATES,
     NamingError,
@@ -27,6 +29,18 @@ from app.services.endpoint_service import build_adapter
 
 EXCLUDED_STATUSES = {"missing", "ignored", "rejected"}
 TOP_KINDS = {ItemKind.MOVIE.value, ItemKind.TV.value}
+PREFLIGHT_CONCURRENCY = 8
+DIR_LIST_PAGE_SIZE = 1000
+_DATEADDED = re.compile(r"<dateadded>.*?</dateadded>")
+
+
+@dataclass(frozen=True, slots=True)
+class _AppliedWrite:
+    """Content and post-write target state of the last applied write."""
+
+    content: str
+    size: int | None
+    mtime_ms: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +95,29 @@ def _extension(path: str) -> str:
     return _split_extension(_basename(path))[1]
 
 
+def _same_written_content(existing: bytes, content: str) -> bool:
+    """Compare written text, ignoring the volatile NFO ``dateadded`` stamp."""
+    encoded = content.encode("utf-8")
+    if existing == encoded:
+        return True
+    try:
+        current = existing.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return _DATEADDED.sub("", current) == _DATEADDED.sub("", content)
+
+
+def _unavailable_error(exc: OSError | AppError) -> str:
+    message = exc.message if isinstance(exc, AppError) else str(exc)
+    return f"端点不可用: {message}"
+
+
+def _looks_missing(exc: AppError) -> bool:
+    """Whether a failed directory listing means the directory does not exist."""
+    message = exc.message.casefold()
+    return any(token in message for token in ("not found", "不存在", "no such file"))
+
+
 def _with_suffix(path: str, counter: int) -> str:
     parent = _dirname(path)
     stem, extension = _split_extension(_basename(path))
@@ -104,6 +141,7 @@ class Planner:
         self.template = template
         self.public_base_url = public_base_url
         self.media_type = MediaType(library.media_type)
+        self._dir_names: dict[str, set[str]] = {}
 
     def _adapter_path(self, logical_path: str) -> str:
         return build_endpoint_path(
@@ -209,18 +247,34 @@ class Planner:
         return {"endpoint_id": endpoint_id, "root_path": root_path}
 
     def _metadata_targets(self) -> list[dict[str, Any]]:
-        """Resolve metadata_target into the list of target endpoint contexts."""
+        """Resolve metadata_target into the list of target endpoint contexts.
+
+        When the mode includes the mirror but no dedicated ``mirror`` is
+        configured, the STRM output roots act as the mirror. Emby/Jellyfin
+        libraries pointed at a STRM mirror need the NFO and images next to the
+        STRM files, so a STRM-only setup must still receive metadata. Targets
+        are deduplicated because a STRM root may equal the source root.
+        """
         options = self._strm_options()
         mode = options.get("metadata_target")
         if mode not in {"source", "mirror", "both"}:
             return []
-        targets: list[dict[str, Any]] = []
+        candidates: list[dict[str, Any]] = []
         if mode in {"source", "both"}:
-            targets.append(self._source_target_context())
+            candidates.append(self._source_target_context())
         if mode in {"mirror", "both"}:
             mirror = self._endpoint_root_context(options.get("mirror") or {})
             if mirror is not None:
-                targets.append(mirror)
+                candidates.append(mirror)
+            else:
+                for config in options.get("strm_targets") or []:
+                    target = self._endpoint_root_context(config)
+                    if target is not None:
+                        candidates.append(target)
+        targets: list[dict[str, Any]] = []
+        for target in candidates:
+            if target not in targets:
+                targets.append(target)
         return targets
 
     async def plan(self, item_ids: Sequence[str] | None) -> PlanDraft:
@@ -399,16 +453,18 @@ class Planner:
         tops: Sequence[MediaItem],
         leaf_records: Sequence[tuple[MediaItem, MediaItem, str]],
         by_id: dict[str, MediaItem],
-    ) -> tuple[list[OperationDraft], set[tuple[str, str, str]], list[str]]:
+    ) -> tuple[list[OperationDraft], dict[tuple[str, str, str], str], list[str]]:
         """Generate NFO / poster / STRM ops per library.strm_options_json.
 
-        Returns the metadata ops, the set of foreign (mirror/strm) target
-        directories that need a deduped mkdir, keyed by
-        ``(endpoint_id, root_path, dir_path)`` so identical dirs across leaves
-        collapse to a single op, and planning warnings.
+        Returns the metadata ops, the foreign (mirror/strm) target directories
+        that need a deduped mkdir, keyed by
+        ``(endpoint_id, root_path, dir_path)`` mapped to the item that first
+        required the directory, and planning warnings. The mkdir inherits that
+        item so it groups with the item in the review UI instead of appearing
+        as an unowned operation.
         """
         operations: list[OperationDraft] = []
-        foreign_dirs: set[tuple[str, str, str]] = set()
+        foreign_dirs: dict[tuple[str, str, str], str] = {}
         warnings: list[str] = []
         options = self._strm_options()
         metadata_targets = self._metadata_targets()
@@ -430,8 +486,9 @@ class Planner:
         ) -> None:
             for target in targets:
                 if target != source_context:
-                    foreign_dirs.add(
-                        (target["endpoint_id"], target["root_path"], _dirname(logical_path))
+                    foreign_dirs.setdefault(
+                        (target["endpoint_id"], target["root_path"], _dirname(logical_path)),
+                        item_id,
                     )
                 kind = OpKind.UPLOAD.value if source_url is not None else OpKind.WRITE_TEXT.value
                 operations.append(
@@ -653,18 +710,22 @@ class Planner:
         return f"/api/stream/{self.endpoint.id}/{logical_path}"
 
     def _foreign_mkdir_ops(
-        self, foreign_dirs: set[tuple[str, str, str]]
+        self, foreign_dirs: dict[tuple[str, str, str], str]
     ) -> list[OperationDraft]:
-        """One mkdir per foreign (mirror/strm) target directory, deduped."""
+        """One mkdir per foreign (mirror/strm) target directory, deduped.
+
+        Each directory is owned by the item that first needed it so the
+        operation stays attached to that item's review group.
+        """
         operations: list[OperationDraft] = []
-        for endpoint_id, root_path, directory in sorted(foreign_dirs):
+        for (endpoint_id, root_path, directory), item_id in sorted(foreign_dirs.items()):
             if directory == "/":
                 continue
             target = {"endpoint_id": endpoint_id, "root_path": root_path}
             operations.append(
                 OperationDraft(
                     kind=OpKind.MKDIR.value,
-                    item_id=None,
+                    item_id=item_id,
                     role=None,
                     source_path=None,
                     target_path=directory,
@@ -937,20 +998,114 @@ class Planner:
     ) -> list[OperationDraft]:
         try:
             source_capabilities = await self.adapter.capabilities(refresh=False)
-        except OSError as exc:
+        except (OSError, AppError) as exc:
             return [
-                replace(op, status="failed", error=f"端点不可用: {exc}")
+                replace(op, status="failed", error=_unavailable_error(exc))
                 for op in operations
             ]
         targets: dict[str, tuple[MediaEndpoint, Any, str]] = {}
+        targets_lock = asyncio.Lock()
+        upload_sources = await self._applied_upload_sources()
+        written_contents = await self._applied_written_contents()
+        semaphore = asyncio.Semaphore(PREFLIGHT_CONCURRENCY)
+
+        async def check(op: OperationDraft) -> OperationDraft:
+            async with semaphore:
+                return await self._preflight_op(
+                    op,
+                    source_capabilities,
+                    targets,
+                    upload_sources,
+                    written_contents,
+                    targets_lock,
+                )
+
+        tasks = [asyncio.create_task(check(op)) for op in operations]
         try:
-            return [
-                await self._preflight_op(op, source_capabilities, targets)
-                for op in operations
-            ]
+            return await asyncio.gather(*tasks)
         finally:
+            # If one check raises, stop the rest before their adapters close.
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             for adapter, _, _ in targets.values():
                 await close_adapter(adapter)
+
+    async def _applied_upload_sources(self) -> dict[tuple[str, str], str]:
+        """Provider image URLs of the last applied upload per target.
+
+        The target itself does not record where its bytes came from. Change
+        history does: if the same URL was already uploaded to the same
+        endpoint path, the image is unchanged and need not be sent again.
+        """
+        rows = (
+            await self.db.execute(
+                select(ChangeOp.target_path, ChangeOp.payload_json)
+                .join(ChangeSet, ChangeSet.id == ChangeOp.changeset_id)
+                .where(
+                    ChangeSet.library_id == self.library.id,
+                    ChangeOp.kind == OpKind.UPLOAD.value,
+                    ChangeOp.status == OpStatus.APPLIED.value,
+                )
+                .order_by(ChangeOp.applied_at)
+            )
+        ).all()
+        applied: dict[tuple[str, str], str] = {}
+        for target_path, payload in rows:
+            if not isinstance(target_path, str) or not isinstance(payload, dict):
+                continue
+            target = payload.get("target")
+            endpoint_id = (
+                target.get("endpoint_id") if isinstance(target, dict) else None
+            )
+            source_url = payload.get("source_url")
+            if isinstance(endpoint_id, str) and isinstance(source_url, str):
+                applied[(endpoint_id, target_path)] = source_url
+        return applied
+
+    async def _applied_written_contents(self) -> dict[tuple[str, str], _AppliedWrite]:
+        """Content and post-write state of the last applied write per target.
+
+        Comparing against this record avoids downloading the target during
+        preflight. Providers such as Quark rate limit downloads (surfaced as
+        HTTP 500), while writes remain available. A plan is only skipped when
+        the recorded content matches and ``stat`` shows the same size and
+        mtime, so external edits still get rewritten.
+        """
+        rows = (
+            await self.db.execute(
+                select(ChangeOp.target_path, ChangeOp.payload_json)
+                .join(ChangeSet, ChangeSet.id == ChangeOp.changeset_id)
+                .where(
+                    ChangeSet.library_id == self.library.id,
+                    ChangeOp.kind == OpKind.WRITE_TEXT.value,
+                    ChangeOp.status == OpStatus.APPLIED.value,
+                )
+                .order_by(ChangeOp.applied_at)
+            )
+        ).all()
+        applied: dict[tuple[str, str], _AppliedWrite] = {}
+        for target_path, payload in rows:
+            if not isinstance(target_path, str) or not isinstance(payload, dict):
+                continue
+            target = payload.get("target")
+            endpoint_id = (
+                target.get("endpoint_id") if isinstance(target, dict) else None
+            )
+            if not isinstance(endpoint_id, str):
+                endpoint_id = self.endpoint.id
+            content = payload.get("content")
+            if not isinstance(content, str):
+                continue
+            size = payload.get("written_size")
+            mtime_ms = payload.get("written_mtime_ms")
+            applied[(endpoint_id, target_path)] = _AppliedWrite(
+                content=content,
+                size=size if isinstance(size, int) else None,
+                mtime_ms=mtime_ms if isinstance(mtime_ms, int) else None,
+            )
+        return applied
 
     async def _preflight_context(
         self,
@@ -958,6 +1113,7 @@ class Planner:
         logical_path: str,
         source_capabilities: Any,
         targets: dict[str, tuple[MediaEndpoint, Any, str]],
+        targets_lock: asyncio.Lock,
     ) -> tuple[MediaEndpoint, Any, str]:
         """Resolve the adapter, capabilities and adapter path for a payload context."""
         endpoint_id = context.get("endpoint_id") if isinstance(context, dict) else None
@@ -974,13 +1130,18 @@ class Planner:
 
         cached = targets.get(endpoint_id)
         if cached is None:
-            endpoint = await self.db.get(Endpoint, endpoint_id)
-            if endpoint is None or not endpoint.enabled:
-                raise ValidationError(f"目标端点不存在或已禁用: {endpoint_id}")
-            adapter = build_adapter(endpoint)
-            capabilities = await adapter.capabilities(refresh=False)
-            cached = (adapter, capabilities, endpoint.root_path)
-            targets[endpoint_id] = cached
+            async with targets_lock:
+                cached = targets.get(endpoint_id)
+                if cached is None:
+                    endpoint = await self.db.get(Endpoint, endpoint_id)
+                    if endpoint is None or not endpoint.enabled:
+                        raise ValidationError(
+                            f"目标端点不存在或已禁用: {endpoint_id}"
+                        )
+                    adapter = build_adapter(endpoint)
+                    capabilities = await adapter.capabilities(refresh=False)
+                    cached = (adapter, capabilities, endpoint.root_path)
+                    targets[endpoint_id] = cached
         adapter, capabilities, endpoint_root = cached
         target_root = root_path if isinstance(root_path, str) else "/"
         return (
@@ -994,6 +1155,9 @@ class Planner:
         op: OperationDraft,
         source_capabilities: Any,
         targets: dict[str, tuple[MediaEndpoint, Any, str]],
+        upload_sources: dict[tuple[str, str], str],
+        written_contents: dict[tuple[str, str], _AppliedWrite],
+        targets_lock: asyncio.Lock,
     ) -> OperationDraft:
         if op.status == "skipped":
             return op
@@ -1005,6 +1169,7 @@ class Planner:
                 op.target_path,
                 source_capabilities,
                 targets,
+                targets_lock,
             )
         except (OSError, AppError) as exc:
             message = exc.message if isinstance(exc, AppError) else str(exc)
@@ -1015,8 +1180,8 @@ class Planner:
                 return replace(op, status="failed", error="端点不支持 mkdir")
             try:
                 info = await adapter.stat(adapter_path)
-            except OSError as exc:
-                return replace(op, status="failed", error=f"端点不可用: {exc}")
+            except (OSError, AppError) as exc:
+                return replace(op, status="failed", error=_unavailable_error(exc))
             if info is not None:
                 return replace(op, status="skipped", error=None)
             return op
@@ -1033,19 +1198,58 @@ class Planner:
                 content = op.payload.get("content")
                 if not isinstance(content, str):
                     return replace(op, status="failed", error="write_text 缺少 content")
+                if op.payload.get("url_strategy") == "direct":
+                    # The provider URL is resolved at apply time, so the planned
+                    # placeholder never matches the file on disk. Inspecting it
+                    # would cost a download and can never produce a skip.
+                    return op
                 try:
                     target_info = await adapter.stat(adapter_path)
-                    existing = (
-                        await adapter.read_bytes(
-                            adapter_path, len(content.encode()) + 1
-                        )
-                        if target_info is not None
+                except (OSError, AppError) as exc:
+                    return replace(op, status="failed", error=_unavailable_error(exc))
+                if target_info is not None:
+                    context = op.payload.get("target")
+                    endpoint_id = (
+                        context.get("endpoint_id")
+                        if isinstance(context, dict)
                         else None
                     )
-                except OSError as exc:
-                    return replace(op, status="failed", error=f"端点不可用: {exc}")
-                if existing == content.encode("utf-8"):
-                    return replace(op, status="skipped", error=None)
+                    if not isinstance(endpoint_id, str):
+                        endpoint_id = self.endpoint.id
+                    recorded_write = written_contents.get(
+                        (endpoint_id, op.target_path)
+                    )
+                    if (
+                        recorded_write is not None
+                        and _same_written_content(
+                            recorded_write.content.encode(), content
+                        )
+                        and recorded_write.size is not None
+                        and recorded_write.size == target_info.size
+                        and recorded_write.mtime_ms is not None
+                        and recorded_write.mtime_ms == target_info.mtime_ms
+                    ):
+                        return replace(op, status="skipped", error=None)
+            if op.kind == OpKind.UPLOAD.value:
+                context = op.payload.get("target")
+                endpoint_id = (
+                    context.get("endpoint_id") if isinstance(context, dict) else None
+                )
+                source_url = op.payload.get("source_url")
+                recorded = (
+                    upload_sources.get((endpoint_id, op.target_path))
+                    if isinstance(endpoint_id, str)
+                    else None
+                )
+                if isinstance(source_url, str) and recorded == source_url:
+                    try:
+                        target_info = await adapter.stat(adapter_path)
+                    except (OSError, AppError) as exc:
+                        return replace(
+                            op, status="failed", error=_unavailable_error(exc)
+                        )
+                    if target_info is not None:
+                        return replace(op, status="skipped", error=None)
             return op
 
         if op.source_path is None:
@@ -1059,6 +1263,7 @@ class Planner:
                 op.source_path,
                 source_capabilities,
                 targets,
+                targets_lock,
             )
             source_info = await source_adapter.stat(source_adapter_path)
         except (OSError, AppError) as exc:
@@ -1078,8 +1283,8 @@ class Planner:
             return replace(op, status="skipped", error=None)
         try:
             target_info = await adapter.stat(adapter_path)
-        except OSError as exc:
-            return replace(op, status="failed", error=f"端点不可用: {exc}")
+        except (OSError, AppError) as exc:
+            return replace(op, status="failed", error=_unavailable_error(exc))
         if target_info is not None:
             return replace(op, status="failed", error="目标路径已存在")
         return op
@@ -1102,4 +1307,37 @@ class Planner:
         return candidate
 
     async def _target_exists(self, path: str) -> bool:
-        return await self.adapter.stat(self._adapter_path(path)) is not None
+        """Check one target name via its directory listing, cached per directory.
+
+        A plan checks thousands of candidate paths in a handful of target
+        directories. Listing each directory once avoids one ``fs/get`` per
+        candidate. Unknown listing errors fall back to an exact ``stat``.
+        """
+        directory = _dirname(path)
+        names = self._dir_names.get(directory)
+        if names is None:
+            names = await self._list_directory_names(directory)
+            if names is None:
+                return await self.adapter.stat(self._adapter_path(path)) is not None
+            self._dir_names[directory] = names
+        return _basename(path) in names
+
+    async def _list_directory_names(self, directory: str) -> set[str] | None:
+        adapter_dir = self._adapter_path(directory)
+        names: set[str] = set()
+        page = 1
+        try:
+            while True:
+                result = await self.adapter.list_dir(
+                    adapter_dir, page=page, page_size=DIR_LIST_PAGE_SIZE
+                )
+                names.update(_basename(entry.path) for entry in result.entries)
+                if not result.entries or len(names) >= result.total:
+                    return names
+                page += 1
+        except FileNotFoundError:
+            return set()
+        except AppError as exc:
+            return set() if _looks_missing(exc) else None
+        except OSError:
+            return None
