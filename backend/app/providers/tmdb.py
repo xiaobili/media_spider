@@ -149,13 +149,16 @@ class TMDBProvider:
     async def _cached_get(
         self, kind: ProviderCacheKind, path: str, params: dict[str, Any]
     ) -> dict[str, Any]:
+        # The path carries the provider id / season, so it must be part of the
+        # cache key; otherwise every detail request shares the same entry.
+        cache_key = {"path": path, **params}
         if self.cache is not None:
-            cached = await self.cache.get("tmdb", kind, params)
+            cached = await self.cache.get("tmdb", kind, cache_key)
             if cached is not None:
                 return cached
         data = await self._request(path, params)
         if self.cache is not None:
-            await self.cache.put("tmdb", kind, params, data)
+            await self.cache.put("tmdb", kind, cache_key, data)
         return data
 
     async def search(self, query: ScrapeQuery) -> list[CandidateData]:

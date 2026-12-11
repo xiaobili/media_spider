@@ -1,0 +1,121 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<episodedetails>
+  <plot>沃尔特与杰西因吸毒而争吵，导致他将沃尔特单独留在他们的俘虏Krazy-8身边。与此同时，小沃尔特（ Walter Jr. ）的阿姨发现自己一直在抽大麻，汉克（ Hank ）与小沃尔特（ Walter Jr. ）此外，当Walter离开家时， Skylar感到不安。</plot>
+  <lockdata>false</lockdata>
+  <dateadded>2026-12-11 07:10:56</dateadded>
+  <title>...袋子在河里</title>
+  <director>亚当·伯恩斯坦</director>
+  <writer>文斯·吉利根</writer>
+  <credits>文斯·吉利根</credits>
+  <rating>8.425</rating>
+  <year>2008</year>
+  <imdbid>tt1054725</imdbid>
+  <tvdbid>349235</tvdbid>
+  <tmdbid>62087</tmdbid>
+  <studio />
+  <tvrageid>637644</tvrageid>
+  <art>
+    <poster>/media/电视剧/欧美剧/绝命毒师/Season 01/S01E03-thumb.jpg</poster>
+  </art>
+  <actor>
+    <name>布莱恩·克兰斯顿</name>
+    <role>Walter White</role>
+    <type>Actor</type>
+    <sortorder>0</sortorder>
+    <thumb>/config/metadata/People/布/布莱恩·克兰斯顿/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Patty Lin</name>
+    <role>Producer</role>
+    <type>Producer</type>
+  </actor>
+  <actor>
+    <name>亚伦·保尔</name>
+    <role>Jesse Pinkman</role>
+    <type>Actor</type>
+    <sortorder>1</sortorder>
+    <thumb>/config/metadata/People/亚/亚伦·保尔/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>安娜·冈</name>
+    <role>Skyler White</role>
+    <type>Actor</type>
+    <sortorder>2</sortorder>
+    <thumb>/config/metadata/People/安/安娜·冈/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>RJ·米特</name>
+    <role>Walter White Jr.</role>
+    <type>Actor</type>
+    <sortorder>3</sortorder>
+    <thumb>/config/metadata/People/R/RJ·米特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>迪恩·诺里斯</name>
+    <role>Hank Schrader</role>
+    <type>Actor</type>
+    <sortorder>4</sortorder>
+    <thumb>/config/metadata/People/迪/迪恩·诺里斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>贝琪·勃兰特</name>
+    <role>Marie Schrader</role>
+    <type>Actor</type>
+    <sortorder>5</sortorder>
+    <thumb>/config/metadata/People/贝/贝琪·勃兰特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>史蒂文·迈克尔·奎扎达</name>
+    <role>Steven Gomez</role>
+    <type>GuestStar</type>
+    <sortorder>8</sortorder>
+    <thumb>/config/metadata/People/史/史蒂文·迈克尔·奎扎达/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Max Arciniega</name>
+    <role>Krazy-8</role>
+    <type>GuestStar</type>
+    <sortorder>504</sortorder>
+    <thumb>/config/metadata/People/M/Max Arciniega/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>卡门·塞兰诺</name>
+    <role>Carmen Molina</role>
+    <type>GuestStar</type>
+    <sortorder>643</sortorder>
+    <thumb>/config/metadata/People/卡/卡门·塞兰诺/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>杰西卡·赫克特</name>
+    <role>Gretchen Schwartz</role>
+    <type>GuestStar</type>
+    <sortorder>655</sortorder>
+    <thumb>/config/metadata/People/杰/杰西卡·赫克特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Anna Felix</name>
+    <role>Sales Girl</role>
+    <type>GuestStar</type>
+    <sortorder>685</sortorder>
+  </actor>
+  <actor>
+    <name>Daniel Serrano</name>
+    <role>Meth Drug Dealer</role>
+    <type>GuestStar</type>
+    <sortorder>686</sortorder>
+  </actor>
+  <actor>
+    <name>朱丽叶 麦因</name>
+    <role>Meth Whore</role>
+    <type>GuestStar</type>
+    <sortorder>709</sortorder>
+    <thumb>/config/metadata/People/朱/朱丽叶 麦因/folder.jpg</thumb>
+  </actor>
+  <showtitle>绝命毒师</showtitle>
+  <episode>3</episode>
+  <season>1</season>
+  <aired>2008-02-09</aired>
+  <fileinfo>
+    <streamdetails />
+  </fileinfo>
+</episodedetails>

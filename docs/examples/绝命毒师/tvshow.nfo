@@ -1,0 +1,193 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<tvshow>
+  <plot>高中化学教师沃尔特·怀特被诊断患有晚期癌症，为保障家人经济生活，他与学生杰西制毒贩毒，并逐渐坠落至万劫不复的深渊。</plot>
+  <outline>高中化学教师沃尔特·怀特被诊断患有晚期癌症，为保障家人经济生活，他与学生杰西制毒贩毒，并逐渐坠落至万劫不复的深渊。</outline>
+  <lockdata>false</lockdata>
+  <dateadded>2026-12-11 07:14:25</dateadded>
+  <title>绝命毒师</title>
+  <originaltitle>Breaking Bad</originaltitle>
+  <originallanguage>en</originallanguage>
+  <rating>8.96</rating>
+  <year>2008</year>
+  <mpaa>TV-MA</mpaa>
+  <imdb_id>tt0903747</imdb_id>
+  <tmdbid>1396</tmdbid>
+  <premiered>2008-01-20</premiered>
+  <releasedate>2008-01-20</releasedate>
+  <enddate>2013-09-29</enddate>
+  <runtime>0</runtime>
+  <genre>犯罪</genre>
+  <genre>剧情</genre>
+  <studio>AMC</studio>
+  <studio>Gran Via Productions</studio>
+  <studio>High Bridge Productions</studio>
+  <studio>Sony Pictures Television</studio>
+  <tag>albuquerque, new mexico</tag>
+  <tag>cancer</tag>
+  <tag>cartel</tag>
+  <tag>criminal</tag>
+  <tag>criminal lawyer</tag>
+  <tag>crystal meth</tag>
+  <tag>dark</tag>
+  <tag>dark comedy</tag>
+  <tag>dea agent</tag>
+  <tag>drug dealer</tag>
+  <tag>drug lord</tag>
+  <tag>drugs</tag>
+  <tag>fall from grace</tag>
+  <tag>hard</tag>
+  <tag>high school teacher</tag>
+  <tag>meth lab</tag>
+  <tag>methamphetamine</tag>
+  <tag>mexican cartel</tag>
+  <tag>narcissism</tag>
+  <tag>neo-western</tag>
+  <tag>new mexico</tag>
+  <tag>outlaw</tag>
+  <tag>psychopath</tag>
+  <tag>terminal illness</tag>
+  <tag>thriller</tag>
+  <tag>tragedy</tag>
+  <tag>violent</tag>
+  <tvrageid>18164</tvrageid>
+  <tvdbid>81189</tvdbid>
+  <art>
+    <poster>/media/电视剧/欧美剧/绝命毒师/folder.jpg</poster>
+    <fanart>/media/电视剧/欧美剧/绝命毒师/backdrop.jpg</fanart>
+  </art>
+  <actor>
+    <name>布莱恩·克兰斯顿</name>
+    <role>Walter White</role>
+    <type>Actor</type>
+    <sortorder>0</sortorder>
+    <thumb>/config/metadata/People/布/布莱恩·克兰斯顿/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>布莱恩·克兰斯顿</name>
+    <role>Producer</role>
+    <type>Producer</type>
+    <thumb>/config/metadata/People/布/布莱恩·克兰斯顿/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>黛安娜·默瑟</name>
+    <role>Producer</role>
+    <type>Producer</type>
+    <thumb>/config/metadata/People/黛/黛安娜·默瑟/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>斯图尔特·莱昂斯</name>
+    <role>Producer</role>
+    <type>Producer</type>
+    <thumb>/config/metadata/People/斯/斯图尔特·莱昂斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>文斯·吉利根</name>
+    <type>Creator</type>
+    <thumb>/config/metadata/People/文/文斯·吉利根/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>亚伦·保尔</name>
+    <role>Jesse Pinkman</role>
+    <type>Actor</type>
+    <sortorder>1</sortorder>
+    <thumb>/config/metadata/People/亚/亚伦·保尔/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>安娜·冈</name>
+    <role>Skyler White</role>
+    <type>Actor</type>
+    <sortorder>2</sortorder>
+    <thumb>/config/metadata/People/安/安娜·冈/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>RJ·米特</name>
+    <role>Walter White Jr.</role>
+    <type>Actor</type>
+    <sortorder>3</sortorder>
+    <thumb>/config/metadata/People/R/RJ·米特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>迪恩·诺里斯</name>
+    <role>Hank Schrader</role>
+    <type>Actor</type>
+    <sortorder>4</sortorder>
+    <thumb>/config/metadata/People/迪/迪恩·诺里斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>贝琪·勃兰特</name>
+    <role>Marie Schrader</role>
+    <type>Actor</type>
+    <sortorder>5</sortorder>
+    <thumb>/config/metadata/People/贝/贝琪·勃兰特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>吉安卡罗·埃斯波西托</name>
+    <role>Gustavo Fring</role>
+    <type>Actor</type>
+    <sortorder>6</sortorder>
+    <thumb>/config/metadata/People/吉/吉安卡罗·埃斯波西托/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>鲍勃·奥登科克</name>
+    <role>Saul Goodman</role>
+    <type>Actor</type>
+    <sortorder>7</sortorder>
+    <thumb>/config/metadata/People/鲍/鲍勃·奥登科克/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>史蒂文·迈克尔·奎扎达</name>
+    <role>Steven Gomez</role>
+    <type>Actor</type>
+    <sortorder>8</sortorder>
+    <thumb>/config/metadata/People/史/史蒂文·迈克尔·奎扎达/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>乔纳森·班克斯</name>
+    <role>Mike Ehrmantraut</role>
+    <type>Actor</type>
+    <sortorder>9</sortorder>
+    <thumb>/config/metadata/People/乔/乔纳森·班克斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Aaron Hill</name>
+    <role>Jock</role>
+    <type>Actor</type>
+    <sortorder>500</sortorder>
+    <thumb>/config/metadata/People/A/Aaron Hill/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>哈里·格罗内尔</name>
+    <role>Dr. Chavez</role>
+    <type>Actor</type>
+    <sortorder>501</sortorder>
+    <thumb>/config/metadata/People/哈/哈里·格罗内尔/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Gregory Chase</name>
+    <role>Dr. Belknap</role>
+    <type>Actor</type>
+    <sortorder>502</sortorder>
+    <thumb>/config/metadata/People/G/Gregory Chase/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>凯尔·博恩海默</name>
+    <role>Ken Wins</role>
+    <type>Actor</type>
+    <sortorder>503</sortorder>
+    <thumb>/config/metadata/People/凯/凯尔·博恩海默/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Max Arciniega</name>
+    <role>Krazy-8</role>
+    <type>Actor</type>
+    <sortorder>504</sortorder>
+    <thumb>/config/metadata/People/M/Max Arciniega/folder.jpg</thumb>
+  </actor>
+  <id>81189</id>
+  <episodeguide>
+    <url cache="81189.xml">http://www.thetvdb.com/api/1D62F2F90030C444/series/81189/all/zh-cn.zip</url>
+  </episodeguide>
+  <season>-1</season>
+  <episode>-1</episode>
+  <status>Ended</status>
+</tvshow>

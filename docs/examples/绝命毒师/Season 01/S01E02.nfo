@@ -1,0 +1,106 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<episodedetails>
+  <plot>沃尔特和杰西试图捆绑松散的衣服。随着硬币的翻转，绝望的情况变得更加复杂。沃尔特的妻子斯凯勒开始怀疑沃尔特的奇怪行为。</plot>
+  <lockdata>false</lockdata>
+  <dateadded>2026-12-11 07:10:43</dateadded>
+  <title>猫在袋子里……</title>
+  <director>亚当·伯恩斯坦</director>
+  <writer>文斯·吉利根</writer>
+  <credits>文斯·吉利根</credits>
+  <rating>8.263</rating>
+  <year>2008</year>
+  <imdbid>tt1054724</imdbid>
+  <tvdbid>349233</tvdbid>
+  <tmdbid>62086</tmdbid>
+  <studio />
+  <tvrageid>637494</tvrageid>
+  <art>
+    <poster>/media/电视剧/欧美剧/绝命毒师/Season 01/S01E02-thumb.jpg</poster>
+  </art>
+  <actor>
+    <name>布莱恩·克兰斯顿</name>
+    <role>Walter White</role>
+    <type>Actor</type>
+    <sortorder>0</sortorder>
+    <thumb>/config/metadata/People/布/布莱恩·克兰斯顿/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Patty Lin</name>
+    <role>Producer</role>
+    <type>Producer</type>
+  </actor>
+  <actor>
+    <name>亚伦·保尔</name>
+    <role>Jesse Pinkman</role>
+    <type>Actor</type>
+    <sortorder>1</sortorder>
+    <thumb>/config/metadata/People/亚/亚伦·保尔/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>安娜·冈</name>
+    <role>Skyler White</role>
+    <type>Actor</type>
+    <sortorder>2</sortorder>
+    <thumb>/config/metadata/People/安/安娜·冈/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>RJ·米特</name>
+    <role>Walter White Jr.</role>
+    <type>Actor</type>
+    <sortorder>3</sortorder>
+    <thumb>/config/metadata/People/R/RJ·米特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>迪恩·诺里斯</name>
+    <role>Hank Schrader</role>
+    <type>Actor</type>
+    <sortorder>4</sortorder>
+    <thumb>/config/metadata/People/迪/迪恩·诺里斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>贝琪·勃兰特</name>
+    <role>Marie Schrader</role>
+    <type>Actor</type>
+    <sortorder>5</sortorder>
+    <thumb>/config/metadata/People/贝/贝琪·勃兰特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Max Arciniega</name>
+    <role>Krazy-8</role>
+    <type>GuestStar</type>
+    <sortorder>504</sortorder>
+    <thumb>/config/metadata/People/M/Max Arciniega/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Shane Marinson</name>
+    <role>Ob-Gyn</role>
+    <type>GuestStar</type>
+    <sortorder>682</sortorder>
+  </actor>
+  <actor>
+    <name>Jason Byrd</name>
+    <role>Ben</role>
+    <type>GuestStar</type>
+    <sortorder>683</sortorder>
+  </actor>
+  <actor>
+    <name>Anthony Wamego</name>
+    <role>Backhoe Operator</role>
+    <type>GuestStar</type>
+    <sortorder>684</sortorder>
+  </actor>
+  <actor>
+    <name>John Koyama</name>
+    <role>Emilio Koyama</role>
+    <type>GuestStar</type>
+    <sortorder>703</sortorder>
+    <thumb>/config/metadata/People/J/John Koyama/folder.jpg</thumb>
+  </actor>
+  <showtitle>绝命毒师</showtitle>
+  <episode>2</episode>
+  <season>1</season>
+  <aired>2008-01-26</aired>
+  <fileinfo>
+    <streamdetails />
+  </fileinfo>
+</episodedetails>

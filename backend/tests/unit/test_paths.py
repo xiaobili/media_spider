@@ -34,6 +34,25 @@ def test_normalize_uses_nfc() -> None:
 
 
 @pytest.mark.parametrize(
+    "char",
+    ["​", "‌", "‍", "⁠", "﻿"],
+)
+def test_normalize_allows_common_zero_width_format_characters(char: str) -> None:
+    raw = f"/TV/Show{char}Name/e01.mkv"
+
+    assert normalize_logical_path(raw) == raw
+
+
+@pytest.mark.parametrize(
+    "char",
+    ["‎", "‏", "‪", "‮", "⁦", "⁩"],
+)
+def test_normalize_rejects_bidi_controls(char: str) -> None:
+    with pytest.raises(InvalidPathError):
+        normalize_logical_path(f"/TV/Show{char}Name/e01.mkv")
+
+
+@pytest.mark.parametrize(
     "raw",
     [
         "",

@@ -1,0 +1,65 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<season>
+  <plot>高中化学老师沃尔特·怀特被诊断出癌症晚期，为了保证家人未来的生计，他决定制作并贩卖冰毒。</plot>
+  <outline>高中化学老师沃尔特·怀特被诊断出癌症晚期，为了保证家人未来的生计，他决定制作并贩卖冰毒。</outline>
+  <lockdata>false</lockdata>
+  <dateadded>2026-12-11 07:14:26</dateadded>
+  <title>第 1 季</title>
+  <year>2008</year>
+  <tvdbid>30272</tvdbid>
+  <tmdbid>3572</tmdbid>
+  <premiered>2008-01-19</premiered>
+  <releasedate>2008-01-19</releasedate>
+  <studio />
+  <art>
+    <poster>/media/电视剧/欧美剧/绝命毒师/season01-poster.jpg</poster>
+  </art>
+  <actor>
+    <name>布莱恩·克兰斯顿</name>
+    <role>Walter White</role>
+    <type>Actor</type>
+    <sortorder>0</sortorder>
+    <thumb>/config/metadata/People/布/布莱恩·克兰斯顿/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Karen Moore</name>
+    <role>Producer</role>
+    <type>Producer</type>
+  </actor>
+  <actor>
+    <name>亚伦·保尔</name>
+    <role>Jesse Pinkman</role>
+    <type>Actor</type>
+    <sortorder>1</sortorder>
+    <thumb>/config/metadata/People/亚/亚伦·保尔/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>安娜·冈</name>
+    <role>Skyler White</role>
+    <type>Actor</type>
+    <sortorder>2</sortorder>
+    <thumb>/config/metadata/People/安/安娜·冈/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>RJ·米特</name>
+    <role>Walter White Jr.</role>
+    <type>Actor</type>
+    <sortorder>3</sortorder>
+    <thumb>/config/metadata/People/R/RJ·米特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>迪恩·诺里斯</name>
+    <role>Hank Schrader</role>
+    <type>Actor</type>
+    <sortorder>4</sortorder>
+    <thumb>/config/metadata/People/迪/迪恩·诺里斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>贝琪·勃兰特</name>
+    <role>Marie Schrader</role>
+    <type>Actor</type>
+    <sortorder>5</sortorder>
+    <thumb>/config/metadata/People/贝/贝琪·勃兰特/folder.jpg</thumb>
+  </actor>
+  <seasonnumber>1</seasonnumber>
+</season>

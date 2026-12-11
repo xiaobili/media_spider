@@ -2,7 +2,9 @@
 
 All business-layer paths are POSIX, NFC, absolute (leading ``/``), and have no
 trailing slash (except the root ``/``). ``.``, ``..``, empty segments,
-backslashes, NUL and control characters are rejected.
+backslashes, NUL and control characters are rejected. Common zero-width
+format characters are allowed because they occur in real media filenames;
+bidi controls remain rejected.
 """
 
 import unicodedata
@@ -12,13 +14,30 @@ class InvalidPathError(ValueError):
     """Raised when a path is malformed or escapes its allowed root."""
 
 
+# Zero-width joiners/spaces appear in filenames copied from chat apps, web
+# pages and some cloud-drive clients. They are not path separators and keeping
+# them lets the scanner address the real file on disk.
+_ALLOWED_FORMAT_CHARS = frozenset(
+    {
+        "​",  # zero width space
+        "‌",  # zero width non-joiner
+        "‍",  # zero width joiner
+        "⁠",  # word joiner
+        "﻿",  # zero width no-break space / BOM
+    }
+)
+
+
 def _reject_unsafe_characters(path: str) -> None:
     if "\x00" in path:
         raise InvalidPathError("path contains NUL")
     if "\\" in path:
         raise InvalidPathError("path contains backslash")
     for char in path:
-        if unicodedata.category(char).startswith("C"):
+        category = unicodedata.category(char)
+        if category == "Cf" and char in _ALLOWED_FORMAT_CHARS:
+            continue
+        if category.startswith("C"):
             raise InvalidPathError(f"path contains control character: {char!r}")
 
 

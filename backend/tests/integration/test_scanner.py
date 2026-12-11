@@ -48,6 +48,18 @@ async def test_scan_skips_small_videos(endpoint: LocalEndpoint) -> None:
     assert result.videos == frozenset()
 
 
+async def test_scan_allows_zero_width_space_in_filename(
+    endpoint: LocalEndpoint, media: Path
+) -> None:
+    name = "Movie​Name.mkv"
+    (media / "Show" / name).write_bytes(b"v" * 2048)
+    scanner = Scanner(endpoint, ScanOptions(min_size_mb=0))
+
+    result = await scanner.scan("/Show")
+
+    assert f"/Show/{name}" in result.videos
+
+
 async def test_scan_paginates(endpoint: LocalEndpoint) -> None:
     scanner = Scanner(endpoint, ScanOptions(min_size_mb=0), page_size=1)
 

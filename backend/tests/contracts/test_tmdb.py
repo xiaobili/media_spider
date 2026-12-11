@@ -280,6 +280,53 @@ async def test_cache_avoids_second_request(tmp_path: Path) -> None:
     assert len(route.calls) == 1
 
 
+@respx.mock
+async def test_detail_cache_is_scoped_by_provider_id(tmp_path: Path) -> None:
+    first_route = respx.get(f"{API_BASE}/tv/1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 1,
+                "name": "Show One",
+                "first_air_date": "2024-01-01",
+                "overview": "one",
+                "external_ids": {},
+            },
+        )
+    )
+    second_route = respx.get(f"{API_BASE}/tv/2").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 2,
+                "name": "Show Two",
+                "first_air_date": "2024-01-01",
+                "overview": "two",
+                "external_ids": {},
+            },
+        )
+    )
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'detail-cache.db'}")
+    await database.create_all()
+    client = httpx.AsyncClient()
+    try:
+        async with database.session_factory() as db:
+            provider = TMDBProvider(
+                api_key="key", client=client, cache=ProviderCache(db)
+            )
+            first = await provider.fetch("1", MediaType.TV)
+            second = await provider.fetch("2", MediaType.TV)
+            await db.commit()
+    finally:
+        await client.aclose()
+        await database.dispose()
+
+    assert first.title == "Show One"
+    assert second.title == "Show Two"
+    assert first_route.called
+    assert second_route.called
+
+
 def test_provider_requires_credentials() -> None:
     with pytest.raises(ProviderError):
         TMDBProvider()

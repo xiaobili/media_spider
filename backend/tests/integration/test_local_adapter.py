@@ -44,6 +44,17 @@ async def test_list_dir_sorted_and_paginated(endpoint: LocalEndpoint) -> None:
     assert second.entries[0].is_dir is True
 
 
+async def test_list_dir_allows_zero_width_space_in_filenames(
+    endpoint: LocalEndpoint, base: Path
+) -> None:
+    name = "Movie​Name.mkv"
+    (base / name).write_bytes(b"video")
+
+    page = await endpoint.list_dir("/")
+
+    assert f"/{name}" in [entry.path for entry in page.entries]
+
+
 async def test_list_dir_rejects_bad_pagination(endpoint: LocalEndpoint) -> None:
     with pytest.raises(ValueError):
         await endpoint.list_dir("/", page=0)

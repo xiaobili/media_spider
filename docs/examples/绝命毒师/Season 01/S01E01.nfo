@@ -1,0 +1,168 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<episodedetails>
+  <plot>当一位谦逊的高中化学老师发现自己患有一种罕见的肺癌时，他决定与一名以前的学生合作，在一辆二手房车中制造顶级冰毒，以便在他离开后养家糊口。</plot>
+  <lockdata>false</lockdata>
+  <dateadded>2026-12-11 07:10:35</dateadded>
+  <title>向导</title>
+  <director>文斯·吉利根</director>
+  <writer>文斯·吉利根</writer>
+  <credits>文斯·吉利根</credits>
+  <rating>8.51</rating>
+  <year>2008</year>
+  <imdbid>tt0959621</imdbid>
+  <tvdbid>349232</tvdbid>
+  <tmdbid>62085</tmdbid>
+  <studio />
+  <tvrageid>637041</tvrageid>
+  <art>
+    <poster>/media/电视剧/欧美剧/绝命毒师/Season 01/S01E01-thumb.jpg</poster>
+  </art>
+  <actor>
+    <name>布莱恩·克兰斯顿</name>
+    <role>Walter White</role>
+    <type>Actor</type>
+    <sortorder>0</sortorder>
+    <thumb>/config/metadata/People/布/布莱恩·克兰斯顿/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>亚伦·保尔</name>
+    <role>Jesse Pinkman</role>
+    <type>Actor</type>
+    <sortorder>1</sortorder>
+    <thumb>/config/metadata/People/亚/亚伦·保尔/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>安娜·冈</name>
+    <role>Skyler White</role>
+    <type>Actor</type>
+    <sortorder>2</sortorder>
+    <thumb>/config/metadata/People/安/安娜·冈/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>RJ·米特</name>
+    <role>Walter White Jr.</role>
+    <type>Actor</type>
+    <sortorder>3</sortorder>
+    <thumb>/config/metadata/People/R/RJ·米特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>迪恩·诺里斯</name>
+    <role>Hank Schrader</role>
+    <type>Actor</type>
+    <sortorder>4</sortorder>
+    <thumb>/config/metadata/People/迪/迪恩·诺里斯/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>贝琪·勃兰特</name>
+    <role>Marie Schrader</role>
+    <type>Actor</type>
+    <sortorder>5</sortorder>
+    <thumb>/config/metadata/People/贝/贝琪·勃兰特/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>史蒂文·迈克尔·奎扎达</name>
+    <role>Steven Gomez</role>
+    <type>GuestStar</type>
+    <sortorder>8</sortorder>
+    <thumb>/config/metadata/People/史/史蒂文·迈克尔·奎扎达/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Aaron Hill</name>
+    <role>Jock</role>
+    <type>GuestStar</type>
+    <sortorder>500</sortorder>
+    <thumb>/config/metadata/People/A/Aaron Hill/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Gregory Chase</name>
+    <role>Dr. Belknap</role>
+    <type>GuestStar</type>
+    <sortorder>502</sortorder>
+    <thumb>/config/metadata/People/G/Gregory Chase/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Max Arciniega</name>
+    <role>Krazy-8</role>
+    <type>GuestStar</type>
+    <sortorder>504</sortorder>
+    <thumb>/config/metadata/People/M/Max Arciniega/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Marius Stan</name>
+    <role>Bogdan Wolynetz</role>
+    <type>GuestStar</type>
+    <sortorder>575</sortorder>
+    <thumb>/config/metadata/People/M/Marius Stan/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>卡门·塞兰诺</name>
+    <role>Carmen Molina</role>
+    <type>GuestStar</type>
+    <sortorder>643</sortorder>
+    <thumb>/config/metadata/People/卡/卡门·塞兰诺/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Roberta Marquez Seret</name>
+    <role>Chad's Girlfriend</role>
+    <type>GuestStar</type>
+    <sortorder>651</sortorder>
+  </actor>
+  <actor>
+    <name>Evan Bobrick</name>
+    <role>Chad</role>
+    <type>GuestStar</type>
+    <sortorder>675</sortorder>
+  </actor>
+  <actor>
+    <name>Christopher Dempsey</name>
+    <role>E.M.T</role>
+    <type>GuestStar</type>
+    <sortorder>676</sortorder>
+    <thumb>/config/metadata/People/C/Christopher Dempsey/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Allan Pacheco</name>
+    <role>Irving</role>
+    <type>GuestStar</type>
+    <sortorder>677</sortorder>
+  </actor>
+  <actor>
+    <name>Jason Byrd</name>
+    <role>Chemistry Student</role>
+    <type>GuestStar</type>
+    <sortorder>678</sortorder>
+  </actor>
+  <actor>
+    <name>Linda Speciale</name>
+    <role>Sexy Neighbor</role>
+    <type>GuestStar</type>
+    <sortorder>679</sortorder>
+  </actor>
+  <actor>
+    <name>Jesús Ramírez</name>
+    <role>Jock's Friend #1</role>
+    <type>GuestStar</type>
+    <sortorder>680</sortorder>
+    <thumb>/config/metadata/People/J/Jesús Ramírez/folder.jpg</thumb>
+  </actor>
+  <actor>
+    <name>Joshua S. Patton</name>
+    <role>Jock's Friend #2</role>
+    <type>GuestStar</type>
+    <sortorder>681</sortorder>
+  </actor>
+  <actor>
+    <name>John Koyama</name>
+    <role>Emilio Koyama</role>
+    <type>GuestStar</type>
+    <sortorder>703</sortorder>
+    <thumb>/config/metadata/People/J/John Koyama/folder.jpg</thumb>
+  </actor>
+  <showtitle>绝命毒师</showtitle>
+  <episode>1</episode>
+  <season>1</season>
+  <aired>2008-01-19</aired>
+  <fileinfo>
+    <streamdetails />
+  </fileinfo>
+</episodedetails>
