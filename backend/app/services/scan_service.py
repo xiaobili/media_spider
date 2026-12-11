@@ -14,7 +14,12 @@ from app.core.time import utc_now_iso
 from app.db.models import Endpoint, Library, MediaFile, MediaItem, Run
 from app.domain.enums import ItemKind, ItemStatus, Layout, MediaType
 from app.domain.values import compute_fingerprint
-from app.pipeline.parser import ParsedFile, parse_file, season_dir_index
+from app.pipeline.parser import (
+    ParsedFile,
+    detect_layout,
+    parse_file,
+    season_dir_index,
+)
 from app.pipeline.reconciler import (
     RecordedFile,
     ScanDiff,
@@ -28,6 +33,10 @@ from app.pipeline.scanner import (
     logical_path,
 )
 from app.services.endpoint_service import build_adapter
+
+_STRUCTURAL_KINDS = frozenset(
+    {ItemKind.TV.value, ItemKind.SEASON.value, ItemKind.EPISODE.value}
+)
 
 
 @dataclass(slots=True)
@@ -53,18 +62,49 @@ def _stem(path: str) -> str:
     return name.rsplit(".", 1)[0] if "." in name else name
 
 
-def _derive_dirs(parsed: ParsedFile, path: str) -> tuple[str, str | None]:
+def _derive_dirs(layout: Layout, path: str) -> tuple[str, str | None]:
     segments = [segment for segment in path.split("/") if segment]
-    if parsed.layout == Layout.TV_SEASON:
+    if layout == Layout.TV_SEASON:
         dirs = segments[:-1]
         index = season_dir_index(dirs)
         if index is not None:
             show = "/" + "/".join(dirs[:index]) if index > 0 else "/"
             season = "/" + "/".join(dirs[: index + 1])
             return show, season
-    if parsed.layout == Layout.ANIME_RELEASE and len(segments) > 1:
+    if layout == Layout.ANIME_RELEASE and len(segments) > 1:
         return "/" + segments[0], None
     return _dirname(path), None
+
+
+def _hierarchy_changed(
+    item: MediaItem,
+    path: str,
+    media_type: MediaType,
+    item_by_id: dict[str, MediaItem],
+) -> bool:
+    """Return True when a stored item's ancestry no longer matches its path.
+
+    Uses only path-based layout detection (no guessit), so incremental scans
+    can cheaply spot entries created by an older parser.
+    """
+    layout = detect_layout(path, media_type)
+    if media_type == MediaType.MOVIE:
+        return item.kind != ItemKind.MOVIE.value or item.source_path != _dirname(path)
+    if item.kind != ItemKind.EPISODE.value:
+        return True
+    show_dir, season_dir = _derive_dirs(layout, path)
+    parent = item
+    if season_dir is not None:
+        season = item_by_id.get(item.parent_id) if item.parent_id else None
+        if (
+            season is None
+            or season.kind != ItemKind.SEASON.value
+            or season.source_path != season_dir
+        ):
+            return True
+        parent = season
+    top = item_by_id.get(parent.parent_id) if parent.parent_id else None
+    return top is None or top.kind != ItemKind.TV.value or top.source_path != show_dir
 
 
 class ScanService:
@@ -186,8 +226,10 @@ class ScanService:
         ).all()
         item_by_key: dict[tuple[str, str], MediaItem] = {}
         item_by_id: dict[str, MediaItem] = {}
+        items_by_path: dict[str, list[MediaItem]] = defaultdict(list)
         for item in items:
             item_by_id[item.id] = item
+            items_by_path[item.source_path].append(item)
             key = (item.kind, item.source_path)
             current = item_by_key.get(key)
             if current is None or (
@@ -221,7 +263,7 @@ class ScanService:
             if parsed.ignored:
                 continue
             item = await self._ensure_video_item(
-                library, media_type, parsed, scanned_file.path, item_by_key
+                library, media_type, parsed, scanned_file.path, item_by_key, items_by_path
             )
             self._update_leaf(item, parsed, scanned_file, library.id)
             self._upsert_file(scanned_file, "video", item.id, now, file_by_path)
@@ -260,10 +302,40 @@ class ScanService:
                 if fresh_file is None:
                     continue
                 parsed = parse(recorded.path)
+                if parsed.ignored:
+                    continue
+                # Re-derive the whole ancestry, not just the leaf: an app upgrade
+                # can reclassify a directory (e.g. a season folder that used to be
+                # parsed as a standalone show), and unchanged files must follow.
+                item = await self._ensure_video_item(
+                    library, media_type, parsed, recorded.path, item_by_key, items_by_path
+                )
+                self._update_leaf(item, parsed, fresh_file, library.id)
+                processed += 1
+        else:
+            # Incremental scans normally leave unchanged files alone. Still repair
+            # entries whose stored ancestry no longer matches how the current
+            # parser reads the path, otherwise a parser upgrade can never heal an
+            # incremental-only library. The check is regex-based, not guessit.
+            for recorded in diff.unchanged:
+                if recorded.role != "video":
+                    continue
+                fresh_file = scanned_by_path.get(recorded.path)
                 unchanged_item = item_by_id.get(recorded.item_id)
-                if unchanged_item is not None and not parsed.ignored:
-                    self._update_leaf(unchanged_item, parsed, fresh_file, library.id)
-                    processed += 1
+                if fresh_file is None or unchanged_item is None:
+                    continue
+                if not _hierarchy_changed(
+                    unchanged_item, recorded.path, media_type, item_by_id
+                ):
+                    continue
+                parsed = parse(recorded.path)
+                if parsed.ignored:
+                    continue
+                item = await self._ensure_video_item(
+                    library, media_type, parsed, recorded.path, item_by_key, items_by_path
+                )
+                self._update_leaf(item, parsed, fresh_file, library.id)
+                processed += 1
 
         for recorded in diff.unchanged:
             record = file_by_path.get(recorded.path)
@@ -295,6 +367,7 @@ class ScanService:
         source_path: str,
         parent_id: str | None,
         item_by_key: dict[tuple[str, str], MediaItem],
+        items_by_path: dict[str, list[MediaItem]],
     ) -> MediaItem:
         key = (kind.value, source_path)
         item = item_by_key.get(key)
@@ -305,17 +378,68 @@ class ScanService:
                 item.parent_id = parent_id
             return item
 
-        item = MediaItem(
-            library_id=library.id,
-            parent_id=parent_id,
-            kind=kind.value,
-            source_path=source_path,
-            status=ItemStatus.PARSED.value,
-        )
-        self.db.add(item)
-        await self.db.flush()
+        item = self._reuse_path_item(kind, source_path, item_by_key, items_by_path)
+        if item is None:
+            item = MediaItem(
+                library_id=library.id,
+                parent_id=parent_id,
+                kind=kind.value,
+                source_path=source_path,
+                status=ItemStatus.PARSED.value,
+            )
+            self.db.add(item)
+            await self.db.flush()
+            items_by_path.setdefault(source_path, []).append(item)
+        else:
+            item.parent_id = parent_id
         item_by_key[key] = item
         return item
+
+    @staticmethod
+    def _reuse_path_item(
+        kind: ItemKind,
+        source_path: str,
+        item_by_key: dict[tuple[str, str], MediaItem],
+        items_by_path: dict[str, list[MediaItem]],
+    ) -> MediaItem | None:
+        """Reclassify an existing structural item that occupies the same path.
+
+        A parser upgrade can change what a directory means (for example a
+        ``【第四季】…`` folder that used to be a standalone ``tv`` item is now a
+        ``season``). The live-path unique index allows only one live row per
+        path, so the existing row is converted instead of creating a duplicate.
+        Attached companion files stay with the row, and stale show-level match
+        state is cleared because it no longer describes the item.
+        """
+        if kind.value not in _STRUCTURAL_KINDS:
+            return None
+        for other in items_by_path.get(source_path, ()):
+            if (
+                other.kind == kind.value
+                or other.kind not in _STRUCTURAL_KINDS
+                or other.status == ItemStatus.MISSING.value
+            ):
+                continue
+            item_by_key.pop((other.kind, source_path), None)
+            other.kind = kind.value
+            other.confidence = None
+            other.match_provider = None
+            other.match_id = None
+            other.metadata_json = {}
+            other.year = None
+            if kind != ItemKind.EPISODE:
+                other.episode_start = None
+                other.episode_end = None
+            if kind != ItemKind.SEASON:
+                other.season = None
+            # Keep an explicit user decision; only reset machine-derived states.
+            if other.status not in {
+                ItemStatus.IGNORED.value,
+                ItemStatus.REJECTED.value,
+            }:
+                other.status = ItemStatus.PARSED.value
+            return other
+        return None
 
     async def _ensure_video_item(
         self,
@@ -324,28 +448,36 @@ class ScanService:
         parsed: ParsedFile,
         path: str,
         item_by_key: dict[tuple[str, str], MediaItem],
+        items_by_path: dict[str, list[MediaItem]],
     ) -> MediaItem:
         if media_type == MediaType.MOVIE:
             item = await self._ensure_item(
-                library, ItemKind.MOVIE, _dirname(path), None, item_by_key
+                library, ItemKind.MOVIE, _dirname(path), None, item_by_key, items_by_path
             )
             self._apply_title(item, parsed)
             return item
 
-        show_dir, season_dir = _derive_dirs(parsed, path)
-        top = await self._ensure_item(library, ItemKind.TV, show_dir, None, item_by_key)
+        show_dir, season_dir = _derive_dirs(parsed.layout, path)
+        top = await self._ensure_item(
+            library, ItemKind.TV, show_dir, None, item_by_key, items_by_path
+        )
         self._apply_title(top, parsed)
 
         parent = top
         if season_dir is not None:
             parent = await self._ensure_item(
-                library, ItemKind.SEASON, season_dir, top.id, item_by_key
+                library,
+                ItemKind.SEASON,
+                season_dir,
+                top.id,
+                item_by_key,
+                items_by_path,
             )
             if parsed.season is not None:
                 parent.season = parsed.season
 
         episode = await self._ensure_item(
-            library, ItemKind.EPISODE, path, parent.id, item_by_key
+            library, ItemKind.EPISODE, path, parent.id, item_by_key, items_by_path
         )
         episode.season = parsed.season
         episode.episode_start = parsed.episode_start

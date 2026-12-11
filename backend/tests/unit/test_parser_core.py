@@ -66,6 +66,20 @@ def test_bracketed_chinese_season_directory_with_tags() -> None:
     assert parsed.episode_start == 1
 
 
+def test_uhd_bracketed_season_directory_with_release_tags() -> None:
+    parsed = parse_file(
+        "/老友记/【第四季】4K.UHD蓝光原盘REMUX 杜比视界 内封精修简英双语&简中特效sup字幕/"
+        "S04E01.2160p.UHD.BluRay.REMUX.HEVC.DV.HDR.DTS-HD.MA.5.1.mkv",
+        MediaType.TV,
+    )
+
+    assert parsed.layout == Layout.TV_SEASON
+    assert parsed.title == "老友记"
+    assert parsed.season == 4
+    assert parsed.episode_start == 1
+    assert parsed.dynamic_range == "DV"
+
+
 def test_chinese_season_directory() -> None:
     parsed = parse_file("/Show/第十二季/03.mkv", MediaType.TV)
 

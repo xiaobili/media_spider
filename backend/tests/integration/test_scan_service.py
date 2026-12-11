@@ -1,9 +1,12 @@
 import os
+from dataclasses import replace
 from pathlib import Path
 
+import app.services.scan_service as scan_service
 import pytest
 from app.db.models import Endpoint, Library, MediaFile, MediaItem, Run
 from app.db.session import Database
+from app.domain.enums import Layout
 from app.services.scan_service import ScanService, ScanStats
 from sqlalchemy import select
 
@@ -320,6 +323,76 @@ async def test_opening_is_ignored(database: Database, tmp_path: Path) -> None:
     assert stats.processed == 0
     assert await items_of(database, library_id, "episode") == []
     assert await files_of(database, library_id) == []
+
+
+@pytest.mark.parametrize("repair_mode", ["incremental", "full"])
+async def test_scan_rebuilds_stale_season_hierarchy(
+    database: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    repair_mode: str,
+) -> None:
+    """A parser upgrade must reclassify unchanged files on the next scan.
+
+    Before the bracketed Chinese season directory was understood, this folder
+    became a standalone show. Repairing it requires re-deriving the ancestry,
+    not only updating the unchanged leaf; incremental scans must notice the
+    drift too, because they otherwise skip the file forever.
+    """
+    media = tmp_path / "media"
+    season_name = (
+        "【第四季】4K.UHD蓝光原盘REMUX 杜比视界 内封精修简英双语&简中特效sup字幕"
+    )
+    season_dir = media / "TV" / "Show" / season_name
+    episode_path = (
+        season_dir
+        / "S04E01.2160p.UHD.BluRay.REMUX.HEVC.DV.HDR.DTS-HD.MA.5.1.mkv"
+    )
+    write(episode_path, b"v1", 1_700_000_000_001)
+    write(season_dir / "tvshow.nfo", b"nfo", 1_700_000_000_002)
+    endpoint_id, library_id = await seed_library(database, media)
+
+    real_parse_file = scan_service.parse_file
+
+    def stale_parse(path: str, media_type):  # type: ignore[no-untyped-def]
+        parsed = real_parse_file(path, media_type)
+        if parsed.layout == Layout.TV_SEASON:
+            folder = path.rpartition("/")[0].rpartition("/")[2]
+            return replace(parsed, layout=Layout.TV_FLAT, title=folder)
+        return parsed
+
+    monkeypatch.setattr(scan_service, "parse_file", stale_parse)
+    await run_scan(database, library_id, endpoint_id)
+
+    season_path = f"/Show/{season_name}"
+    stale_shows = await items_of(database, library_id, "tv")
+    assert [item.source_path for item in stale_shows] == [season_path]
+    assert await items_of(database, library_id, "season") == []
+    stale_item_id = stale_shows[0].id
+
+    monkeypatch.setattr(scan_service, "parse_file", real_parse_file)
+    stats = await run_scan(
+        database, library_id, endpoint_id, scan_mode=repair_mode
+    )
+
+    assert stats.processed == 1
+    shows = await items_of(database, library_id, "tv")
+    seasons = await items_of(database, library_id, "season")
+    episodes = await items_of(database, library_id, "episode")
+    assert [item.source_path for item in shows] == ["/Show"]
+    assert shows[0].parsed_title == "Show"
+    assert [item.source_path for item in seasons] == [season_path]
+    assert seasons[0].id == stale_item_id
+    assert seasons[0].season == 4
+    assert seasons[0].parent_id == shows[0].id
+    assert [item.source_path for item in episodes] == [
+        f"{season_path}/S04E01.2160p.UHD.BluRay.REMUX.HEVC.DV.HDR.DTS-HD.MA.5.1.mkv"
+    ]
+    assert episodes[0].parent_id == seasons[0].id
+    assert episodes[0].season == 4
+
+    nfo = next(file for file in await files_of(database, library_id) if file.role == "nfo")
+    assert nfo.item_id == seasons[0].id
 
 
 async def test_full_scan_reprocesses_unchanged(
