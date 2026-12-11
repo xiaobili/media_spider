@@ -7,6 +7,10 @@ def test_detect_layouts() -> None:
     assert detect_layout("/Show/01.mkv", MediaType.TV) == Layout.TV_FLAT
     assert detect_layout("/Show/Season 01/01.mkv", MediaType.TV) == Layout.TV_SEASON
     assert detect_layout("/Show/S02/01.mkv", MediaType.TV) == Layout.TV_SEASON
+    assert (
+        detect_layout("/Show/【第一季】4k典藏版/01.mkv", MediaType.TV)
+        == Layout.TV_SEASON
+    )
     assert detect_layout("/Show/01.mkv", MediaType.ANIME) == Layout.ANIME_RELEASE
 
 
@@ -51,3 +55,34 @@ def test_season_number_from_directory_overrides_guessit() -> None:
 
     assert parsed.season == 3
     assert parsed.episode_start == 4
+
+
+def test_bracketed_chinese_season_directory_with_tags() -> None:
+    parsed = parse_file("/老友记/【第一季】4k典藏版/01.mp4", MediaType.TV)
+
+    assert parsed.layout == Layout.TV_SEASON
+    assert parsed.title == "老友记"
+    assert parsed.season == 1
+    assert parsed.episode_start == 1
+
+
+def test_chinese_season_directory() -> None:
+    parsed = parse_file("/Show/第十二季/03.mkv", MediaType.TV)
+
+    assert parsed.layout == Layout.TV_SEASON
+    assert parsed.title == "Show"
+    assert parsed.season == 12
+
+
+def test_season_directory_with_leading_token_and_quality_tag() -> None:
+    parsed = parse_file("/Show/第2季 2160p/04.mkv", MediaType.TV)
+
+    assert parsed.layout == Layout.TV_SEASON
+    assert parsed.title == "Show"
+    assert parsed.season == 2
+
+
+def test_title_with_season_words_is_not_a_season_directory() -> None:
+    parsed = parse_file("/Show/老友记 第一季 特辑/01.mkv", MediaType.TV)
+
+    assert parsed.layout == Layout.TV_FLAT

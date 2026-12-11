@@ -16,10 +16,31 @@ from guessit import guessit
 from app.core.paths import normalize_logical_path
 from app.domain.enums import EpisodeKind, Layout, MediaType
 
-_SEASON_DIR_RE = re.compile(
-    r"^(?:season[\s._-]*0?(\d{1,2})|s0?(\d{1,2})|第\s*(\d{1,2})\s*季)$",
+_SEASON_TOKEN_RE = re.compile(
+    r"^(?:season[\s._-]*0?(\d{1,2})|s0?(\d{1,2})"
+    r"|第\s*(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*季)$",
     re.IGNORECASE,
 )
+_SEASON_TOKEN_PREFIX_RE = re.compile(
+    r"^(?:season[\s._-]*0?(\d{1,2})|s0?(\d{1,2})"
+    r"|第\s*(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*季)"
+    r"(?=\s|[\s._\-\[\]【】\(\)]|$)",
+    re.IGNORECASE,
+)
+_BRACKET_GROUP_RE = re.compile(r"[【\[\(]([^】\]\)]*)[】\]\)]")
+_CN_DIGITS = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _LEADING_EPISODE_RE = re.compile(r"^\s*\[?(\d{1,4})(?:v\d+)?\]?(?:\D|$)")
 _CN_EPISODE_RE = re.compile(r"第\s*(\d{1,4})\s*[话話集]")
@@ -55,6 +76,17 @@ _TAG_MARKERS = (
     "杜比",
     "remux",
     "web-dl",
+)
+
+_SEASON_DIR_DECORATION_MARKERS = (
+    *_TAG_MARKERS,
+    "典藏",
+    "收藏",
+    "完整版",
+    "未删",
+    "无删",
+    "导演剪",
+    "加长",
 )
 
 _SPECIAL_PATTERNS: tuple[tuple[EpisodeKind, re.Pattern[str]], ...] = (
@@ -108,13 +140,53 @@ def _segments(relative_path: str) -> list[str]:
     return [segment for segment in normalized.split("/") if segment]
 
 
-def _season_from_dir(name: str) -> int | None:
-    match = _SEASON_DIR_RE.match(_nfkc(name))
-    if not match:
+def _season_number(value: str) -> int | None:
+    if value.isdigit():
+        return int(value)
+    text = value.replace("两", "二")
+    if not text:
         return None
-    for group in match.groups():
-        if group is not None:
-            return int(group)
+    if "十" in text:
+        if text.count("十") != 1:
+            return None
+        tens, _, ones = text.partition("十")
+        if len(tens) > 1 or len(ones) > 1:
+            return None
+        if (tens and tens not in _CN_DIGITS) or (ones and ones not in _CN_DIGITS):
+            return None
+        tens_value = _CN_DIGITS[tens] if tens else 1
+        return tens_value * 10 + (_CN_DIGITS[ones] if ones else 0)
+    if any(char not in _CN_DIGITS for char in text):
+        return None
+    return int("".join(str(_CN_DIGITS[char]) for char in text))
+
+
+def _match_season(match: re.Match[str]) -> int | None:
+    value = next(group for group in match.groups() if group is not None)
+    return _season_number(value)
+
+
+def _is_season_decoration(remainder: str) -> bool:
+    text = _BRACKET_GROUP_RE.sub(" ", remainder)
+    parts = [part for part in re.split(r"[\s._\-—–:：]+", text) if part]
+    return all(
+        any(marker in part.casefold() for marker in _SEASON_DIR_DECORATION_MARKERS)
+        for part in parts
+    )
+
+
+def _season_from_dir(name: str) -> int | None:
+    text = _nfkc(name)
+    match = _SEASON_TOKEN_RE.match(text)
+    if match:
+        return _match_season(match)
+    for content in _BRACKET_GROUP_RE.findall(text):
+        match = _SEASON_TOKEN_RE.match(content.strip())
+        if match:
+            return _match_season(match)
+    match = _SEASON_TOKEN_PREFIX_RE.match(text)
+    if match and _is_season_decoration(text[match.end() :]):
+        return _match_season(match)
     return None
 
 
