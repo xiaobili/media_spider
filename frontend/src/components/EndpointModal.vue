@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { reactive, shallowRef } from 'vue'
+import { computed, reactive, shallowRef } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 
 import { apiRequest } from '@/api/client'
 import type { EndpointCreateDTO, EndpointDTO } from '@/api/types'
 import Icon from '@/components/Icon.vue'
+import PathPicker from '@/components/PathPicker.vue'
+import type { PathPickerSource } from '@/lib/pathPicker'
 import { useUiStore } from '@/stores/ui'
 
 const props = defineProps<{ open: boolean }>()
@@ -20,6 +22,23 @@ const form = reactive({
   baseUrl: '',
   rootPath: '/',
   token: '',
+})
+
+const hostSource: PathPickerSource = { kind: 'host' }
+
+const rootSource = computed<PathPickerSource | null>(() => {
+  const baseUrl = form.baseUrl.trim()
+  if (!baseUrl) return null
+  const credentials: Record<string, string> = {}
+  if (form.kind === 'openlist' && form.token.trim()) {
+    credentials.token = form.token.trim()
+  }
+  return {
+    kind: 'draft',
+    endpointKind: form.kind,
+    baseUrl,
+    credentials: Object.keys(credentials).length ? credentials : null,
+  }
 })
 
 function reset(): void {
@@ -110,18 +129,22 @@ function close(): void {
               </select>
             </label>
             <label class="field">
-              <span>根路径</span>
-              <input v-model="form.rootPath" class="input input-bordered" placeholder="/" />
+              <span>地址 / 根目录</span>
+              <PathPicker
+                v-if="form.kind === 'local'"
+                v-model="form.baseUrl"
+                :source="hostSource"
+                placeholder="/media"
+                aria-label="本地挂载路径"
+              />
+              <input
+                v-else
+                v-model="form.baseUrl"
+                class="input input-bordered"
+                placeholder="http://192.168.1.8:5244"
+              />
             </label>
           </div>
-          <label class="field">
-            <span>地址 / 根目录</span>
-            <input
-              v-model="form.baseUrl"
-              class="input input-bordered"
-              :placeholder="form.kind === 'local' ? '/media' : 'http://192.168.1.8:5244'"
-            />
-          </label>
           <label v-if="form.kind === 'openlist'" class="field">
             <span>凭据</span>
             <input
@@ -131,6 +154,18 @@ function close(): void {
               placeholder="Token"
             />
             <span class="hint">保存后只显示“已配置”，不回显明文。</span>
+          </label>
+          <label class="field">
+            <span>根路径</span>
+            <PathPicker
+              v-model="form.rootPath"
+              :source="rootSource"
+              placeholder="/"
+              aria-label="端点根路径"
+            />
+            <span class="hint">
+              从端点存储中选择目录{{ form.kind === 'local' ? '' : '；填写 Token 后即可浏览 OpenList' }}。
+            </span>
           </label>
 
           <p v-if="error" class="rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-xs text-error" role="alert">

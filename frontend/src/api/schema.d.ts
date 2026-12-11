@@ -193,6 +193,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/endpoints/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Browse Draft Endpoint
+         * @description List directories for an endpoint that has not been saved yet.
+         */
+        post: operations["browse_draft_endpoint_api_endpoints_browse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/endpoints/{endpoint_id}": {
         parameters: {
             query?: never;
@@ -210,6 +230,23 @@ export interface paths {
         head?: never;
         /** Update Endpoint */
         patch: operations["update_endpoint_api_endpoints__endpoint_id__patch"];
+        trace?: never;
+    };
+    "/api/endpoints/{endpoint_id}/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse Endpoint Directories */
+        get: operations["browse_endpoint_directories_api_endpoints__endpoint_id__browse_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/endpoints/{endpoint_id}/refresh-capabilities": {
@@ -255,6 +292,23 @@ export interface paths {
         };
         /** Health */
         get: operations["health_api_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/host/browse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browse Host Directories */
+        get: operations["browse_host_directories_api_host_browse_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -968,6 +1022,35 @@ export interface components {
             /** Library Mappings */
             library_mappings?: components["schemas"]["EmbyLibraryMappingDTO"][] | null;
         };
+        /** EndpointBrowseDTO */
+        EndpointBrowseDTO: {
+            /** Base Url */
+            base_url: string;
+            /** Credentials */
+            credentials?: {
+                [key: string]: string;
+            } | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "openlist" | "local";
+            /**
+             * Page
+             * @default 1
+             */
+            page: number;
+            /**
+             * Page Size
+             * @default 200
+             */
+            page_size: number;
+            /**
+             * Path
+             * @default /
+             */
+            path: string;
+        };
         /** EndpointCapabilitiesDTO */
         EndpointCapabilitiesDTO: {
             /** Concurrency Limit */
@@ -1618,6 +1701,28 @@ export interface components {
             page_size: number;
             /** Total */
             total: number;
+        };
+        /** PathBrowseDTO */
+        PathBrowseDTO: {
+            /** Entries */
+            entries: components["schemas"]["PathEntryDTO"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Parent */
+            parent: string | null;
+            /** Path */
+            path: string;
+            /** Total */
+            total: number;
+        };
+        /** PathEntryDTO */
+        PathEntryDTO: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
         };
         /** ProviderConfigDTO */
         ProviderConfigDTO: {
@@ -2274,6 +2379,39 @@ export interface operations {
             };
         };
     };
+    browse_draft_endpoint_api_endpoints_browse_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndpointBrowseDTO"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PathBrowseDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_endpoint_api_endpoints__endpoint_id__get: {
         parameters: {
             query?: never;
@@ -2369,6 +2507,42 @@ export interface operations {
             };
         };
     };
+    browse_endpoint_directories_api_endpoints__endpoint_id__browse_get: {
+        parameters: {
+            query?: {
+                path?: string;
+                scope?: "endpoint" | "storage";
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PathBrowseDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     refresh_capabilities_api_endpoints__endpoint_id__refresh_capabilities_post: {
         parameters: {
             query?: never;
@@ -2447,6 +2621,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthDTO"];
+                };
+            };
+        };
+    };
+    browse_host_directories_api_host_browse_get: {
+        parameters: {
+            query?: {
+                path?: string;
+                page?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PathBrowseDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

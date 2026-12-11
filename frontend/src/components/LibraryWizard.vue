@@ -7,6 +7,8 @@ import { useEndpointsQuery, useSettingsQuery } from '@/api/queries'
 import type { LibraryDTO } from '@/api/types'
 import EndpointModal from '@/components/EndpointModal.vue'
 import Icon from '@/components/Icon.vue'
+import PathPicker from '@/components/PathPicker.vue'
+import type { PathPickerSource } from '@/lib/pathPicker'
 import {
   emptyLibraryForm,
   formFromLibrary,
@@ -54,6 +56,10 @@ const mirrorFallbackHint = computed(() =>
     ? '未配置独立镜像目录：NFO / 海报会跟随 STRM 输出目标写入。'
     : '未配置镜像目录：NFO / 海报只会写入源目录。',
 )
+
+function endpointSource(endpointId: string): PathPickerSource | null {
+  return endpointId ? { kind: 'endpoint', endpointId } : null
+}
 
 function isSourceTarget(target: { endpoint_id: string; root_path: string }): boolean {
   return (
@@ -294,7 +300,12 @@ async function save(): Promise<void> {
             </label>
             <label class="field">
               <span>根路径</span>
-              <input v-model="form.rootPath" class="input input-bordered mono" placeholder="/Movies" />
+              <PathPicker
+                v-model="form.rootPath"
+                :source="endpointSource(form.endpointId)"
+                placeholder="/Movies"
+                aria-label="媒体库根路径"
+              />
               <span class="hint">所有条目路径都相对于这个根路径；拒绝 .. 与根外路径。</span>
               <span v-if="errors.rootPath" class="field-error">{{ errors.rootPath }}</span>
             </label>
@@ -390,9 +401,9 @@ async function save(): Promise<void> {
                     </option>
                   </select>
                   <div>
-                    <input
+                    <PathPicker
                       v-model="target.root_path"
-                      class="input input-bordered mono"
+                      :source="endpointSource(target.endpoint_id)"
                       placeholder="/STRM/Movies"
                       :aria-label="`STRM 输出目标 ${index + 1} 的根路径`"
                     />
@@ -491,9 +502,9 @@ async function save(): Promise<void> {
                       {{ endpoint.name }} · {{ endpoint.kind }}
                     </option>
                   </select>
-                  <input
+                  <PathPicker
                     v-model="form.mirror.root_path"
-                    class="input input-bordered mono"
+                    :source="endpointSource(form.mirror.endpoint_id)"
                     placeholder="/Mirror/Movies"
                     aria-label="元数据镜像根路径"
                   />

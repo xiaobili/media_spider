@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict
-from typing import cast
+from typing import Literal, cast
 
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import ValidationError as PydanticValidationError
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthContext, get_cipher, get_db_session, require_csrf, require_user
 from app.api.schemas import (
+    EndpointBrowseDTO,
     EndpointCapabilitiesDTO,
     EndpointCreateDTO,
     EndpointDTO,
@@ -19,11 +20,13 @@ from app.api.schemas import (
     EndpointTestDTO,
     EndpointUpdateDTO,
     PageDTO,
+    PathBrowseDTO,
+    PathEntryDTO,
 )
 from app.core.crypto import SecretCipher
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.db.models import Endpoint, Library
-from app.services import endpoint_service
+from app.services import endpoint_service, path_browse_service
 
 router = APIRouter(prefix="/api/endpoints", tags=["endpoints"])
 
@@ -66,6 +69,17 @@ def _encrypt_credentials(cipher: SecretCipher, credentials: dict[str, str]) -> s
     return cipher.encrypt(json.dumps(credentials, ensure_ascii=False, sort_keys=True))
 
 
+def _path_browse_dto(result: path_browse_service.PathPage) -> PathBrowseDTO:
+    return PathBrowseDTO(
+        path=result.path,
+        parent=result.parent,
+        entries=[PathEntryDTO(name=entry.name, path=entry.path) for entry in result.entries],
+        page=result.page,
+        page_size=result.page_size,
+        total=result.total,
+    )
+
+
 @router.get("", response_model=PageDTO[EndpointDTO])
 async def list_endpoints(
     page: int = Query(default=1, ge=1),
@@ -88,6 +102,44 @@ async def list_endpoints(
         page_size=page_size,
         total=int(total or 0),
     )
+
+
+@router.post("/browse", response_model=PathBrowseDTO)
+async def browse_draft_endpoint(
+    payload: EndpointBrowseDTO,
+    context: AuthContext = Depends(require_csrf),
+) -> PathBrowseDTO:
+    """List directories for an endpoint that has not been saved yet."""
+    result = await path_browse_service.browse_draft(
+        kind=payload.kind,
+        base_url=payload.base_url,
+        credentials=payload.credentials,
+        path=payload.path,
+        page=payload.page,
+        page_size=payload.page_size,
+    )
+    return _path_browse_dto(result)
+
+
+@router.get("/{endpoint_id}/browse", response_model=PathBrowseDTO)
+async def browse_endpoint_directories(
+    endpoint_id: str,
+    path: str = Query(default="/"),
+    scope: Literal["endpoint", "storage"] = Query(default="endpoint"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=200, ge=1, le=1000),
+    context: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> PathBrowseDTO:
+    endpoint = await _get_endpoint(db, endpoint_id)
+    result = await path_browse_service.browse_endpoint(
+        endpoint,
+        scope=scope,
+        path=path,
+        page=page,
+        page_size=page_size,
+    )
+    return _path_browse_dto(result)
 
 
 @router.post("", response_model=EndpointDTO, status_code=201)

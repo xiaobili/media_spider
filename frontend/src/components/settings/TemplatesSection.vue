@@ -129,11 +129,11 @@ async function save(): Promise<void> {
       <div class="grid grid-cols-2 gap-3 max-sm:grid-cols-1">
         <label class="field">
           <span>模板名称</span>
-          <input v-model="selected.name" class="input input-bordered" />
+          <input v-model="selected.name" class="input input-bordered w-full" />
         </label>
         <label class="field">
           <span>媒体类型</span>
-          <select v-model="selected.media_type" class="select select-bordered">
+          <select v-model="selected.media_type" class="select select-bordered w-full">
             <option value="movie">电影</option>
             <option value="tv">电视剧</option>
             <option value="anime">动漫</option>
@@ -142,7 +142,7 @@ async function save(): Promise<void> {
       </div>
       <label class="field">
         <span>模板</span>
-        <textarea v-model="selected.template" class="input textarea mono min-h-[120px]" rows="5"></textarea>
+        <textarea v-model="selected.template" class="textarea mono min-h-[120px] w-full" rows="5"></textarea>
         <span class="hint">变量：title、original_title、year、season、episode、episode_title、ext、resolution、group</span>
       </label>
       <div class="flex flex-wrap items-center justify-between gap-3">

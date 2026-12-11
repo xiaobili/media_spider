@@ -157,6 +157,31 @@ class EndpointTestDTO(BaseModel):
     message: str | None
 
 
+class PathEntryDTO(BaseModel):
+    name: str
+    path: str
+
+
+class PathBrowseDTO(BaseModel):
+    path: str
+    parent: str | None
+    entries: list[PathEntryDTO]
+    page: int
+    page_size: int
+    total: int
+
+
+class EndpointBrowseDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: EndpointKindLiteral
+    base_url: str = Field(min_length=1)
+    credentials: dict[str, str] | None = None
+    path: str = "/"
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=200, ge=1, le=1000)
+
+
 # ---------------------------------------------------------------------------
 # Libraries
 # ---------------------------------------------------------------------------

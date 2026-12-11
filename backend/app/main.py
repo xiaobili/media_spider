@@ -18,6 +18,7 @@ from app.api.auth import router as auth_router
 from app.api.changesets import router as changesets_router
 from app.api.endpoints import router as endpoints_router
 from app.api.health import router as health_router
+from app.api.host import router as host_router
 from app.api.items import router as items_router
 from app.api.libraries import router as libraries_router
 from app.api.runs import router as runs_router
@@ -212,6 +213,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     _install_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(host_router)
     app.include_router(endpoints_router)
     app.include_router(libraries_router)
     app.include_router(runs_router)

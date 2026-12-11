@@ -89,7 +89,7 @@ async function save(provider: 'tmdb' | 'bangumi'): Promise<void> {
           placeholder="留空保持不变"
           :aria-label="`${provider.provider} 密钥`"
         />
-        <label class="join-item flex flex-col gap-0.5">
+        <label class="flex items-center gap-1.5 whitespace-nowrap">
           <span class="text-[10px] text-base-content/40">优先级</span>
           <input
             v-model="forms[provider.provider].priority"

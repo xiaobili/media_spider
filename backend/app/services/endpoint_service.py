@@ -17,6 +17,7 @@ from app.adapters.openlist import (
 )
 from app.core.crypto import SecretCipher
 from app.core.errors import AppError, EndpointError, ErrorCode
+from app.core.paths import normalize_logical_path
 from app.core.secrets import get_secret_key
 from app.core.time import utc_now_iso
 from app.db.models import Endpoint
@@ -32,11 +33,21 @@ def _positive_float(value: Any, default: float, *, maximum: float) -> float:
     return number
 
 
-def build_adapter(endpoint: Endpoint) -> MediaEndpoint:
+def build_adapter(
+    endpoint: Endpoint, *, root_path: str | None = None
+) -> MediaEndpoint:
+    """Build an adapter for an endpoint.
+
+    ``root_path`` overrides the endpoint's own root. The path picker uses ``/``
+    so it can browse the whole storage while choosing a new root.
+    """
+    resolved_root = (
+        normalize_logical_path(root_path) if root_path is not None else endpoint.root_path
+    )
     if endpoint.kind == "local":
         if not endpoint.base_url:
             raise EndpointError(message="本地端点缺少 base_url")
-        return LocalEndpoint(endpoint.id, endpoint.base_url, endpoint.root_path)
+        return LocalEndpoint(endpoint.id, endpoint.base_url, resolved_root)
     if endpoint.kind == "openlist":
         if not endpoint.base_url:
             raise EndpointError("OpenList 端点缺少 base_url")
@@ -67,7 +78,7 @@ def build_adapter(endpoint: Endpoint) -> MediaEndpoint:
         return OpenListEndpoint(
             endpoint.id,
             endpoint.base_url,
-            endpoint.root_path,
+            resolved_root,
             token=credentials.get("token") if isinstance(credentials.get("token"), str) else None,
             username=credentials.get("username")
             if isinstance(credentials.get("username"), str)

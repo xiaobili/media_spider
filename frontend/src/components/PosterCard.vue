@@ -35,6 +35,11 @@ const badgeStatuses = new Set([
   'missing',
   'rejected',
 ])
+const rating = computed(() =>
+  props.item.rating != null && props.item.rating > 0
+    ? props.item.rating.toFixed(1)
+    : null,
+)
 
 function onMainClick(): void {
   if (props.selectionMode) {
@@ -69,7 +74,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
     <button
       class="block w-full cursor-pointer text-left"
       type="button"
-      :aria-label="`${itemTitle(item)}，${item.year ?? ''}，${kindLabel(item, resolvedLibrary)}`"
+      :aria-label="`${itemTitle(item)}，${item.year ?? ''}，${kindLabel(item, resolvedLibrary)}${rating ? `，评分 ${rating}` : ''}`"
       @click="onMainClick"
     >
       <div class="relative transition group-hover/poster:-translate-y-0.5 group-hover/poster:shadow-[0_16px_34px_rgba(0,0,0,0.5)]">
@@ -84,6 +89,12 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
           :status="item.status"
           class="absolute left-2 top-2 z-[3] !px-1.5 !py-1"
         />
+        <span
+          v-if="rating"
+          class="pointer-events-none absolute bottom-2 right-2 z-[3] inline-flex items-center gap-1 rounded-md border border-white/10 bg-[rgba(8,10,14,0.72)] px-1.5 py-1 text-[10.5px] font-semibold leading-none backdrop-blur-sm"
+        >
+          <span class="text-warning">★</span>{{ rating }}
+        </span>
       </div>
       <div class="px-0.5 pt-1.5">
         <div class="line-clamp-2 text-[12.5px] font-semibold leading-snug">
