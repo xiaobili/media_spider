@@ -16,7 +16,7 @@
 
 - **剧集**：`tvshow.nfo`（剧集级）+ 每季 `season.nfo` + 每集 `SxxEyy.nfo`（与视频同 stem）。
 - **电影**：`movie.nfo`（与视频同目录）。
-- **图片**：`folder.jpg` / `backdrop.jpg` / `landscape.jpg` / `logo.png` / `season{NN}-poster.jpg` / 单集 `SxxEyy-thumb.jpg`。
+- **图片**：`folder.jpg` / `poster.jpg` / `backdrop.jpg` / `fanart.jpg` / `landscape.jpg` / `logo.png` / `season{NN}-poster.jpg` / 单集 `SxxEyy-thumb.jpg`。
 - 字段来源优先 TMDB（`zh-CN` 回退 `en-US`），Bangumi 补齐动漫；缺失字段按 §6 规则省略或占位，**绝不输出空值假数据**。
 
 ### 关键决策
@@ -50,8 +50,10 @@
 ```
 {Show}/
 ├── tvshow.nfo               # 剧集级 NFO（每剧一份）
-├── folder.jpg               # 剧集海报（poster）
-├── backdrop.jpg             # 剧集背景（fanart）
+├── folder.jpg               # 剧集海报（poster，Emby 命名）
+├── poster.jpg               # 剧集海报（poster，Kodi/旧播放器命名）
+├── backdrop.jpg             # 剧集背景（fanart，Emby 命名）
+├── fanart.jpg               # 剧集背景（fanart，Kodi/旧播放器命名）
 ├── landscape.jpg            # 剧集横幅（thumb/landscape）
 ├── logo.png                 # 剧集 logo（clearlogo）
 ├── season{NN}-poster.jpg    # 每季海报，NN 为两位季号（如 season01-poster.jpg）
@@ -61,6 +63,7 @@
     └── {SxxEyy}-thumb.jpg   # 单集剧照
 ```
 
+- 海报与背景各写两份：`folder.jpg` + `poster.jpg`（同一 `poster_url`）、`backdrop.jpg` + `fanart.jpg`（同一 `backdrop_url`），兼容只认旧文件名的播放器；执行器按 URL 缓存，重复上传不会重复下载。
 - `{SxxEyy}` 与视频文件命名模板渲染的 stem 完全一致（现状：`join_logical_path(target_video_dir, target_video_stem + ".nfo")`，thumb 为 `target_video_stem + "-thumb.jpg"`）。
 - 季目录名沿用命名模板（示例为 `Season 01`）；`season{NN}-poster.jpg` 位于**剧目录**而非季目录（与示例一致）。
 - 季号补齐两位：`season=1` → `season01-poster.jpg`；`season=0`（SP）→ `season00-poster.jpg`。
@@ -70,14 +73,16 @@
 ```
 {Movie}/
 ├── movie.nfo                # 固定名 movie.nfo（现状，见 planner.py:464）
-├── folder.jpg               # 海报
-├── backdrop.jpg             # 背景
+├── folder.jpg               # 海报（Emby 命名）
+├── poster.jpg               # 海报（Kodi/旧播放器命名）
+├── backdrop.jpg             # 背景（Emby 命名）
+├── fanart.jpg               # 背景（Kodi/旧播放器命名）
 ├── landscape.jpg            # 横幅（有图才生成）
 └── logo.png                 # logo（有图才生成）
 ```
 
 - 电影不生成 `season*.jpg` / `tvshow.nfo` / `season.nfo`。
-- 现状电影海报落点为 `poster.jpg`（`planner.py:538`），**改为 `folder.jpg`** 并对示例对齐；`poster.jpg` 不再输出（Emby 两者均认，示例用 `folder.jpg`）。
+- 海报与背景同样各写两份（`folder`/`poster`、`backdrop`/`fanart`），与剧集保持一致。
 
 ### 1.3 命名冲突
 
@@ -125,7 +130,7 @@
 
 NFO **不输出 `<art>`**。Emby / Jellyfin 会按规范文件名自动发现同目录图片：
 
-- 剧目录：`folder.jpg`（poster）、`backdrop.jpg`（fanart）、`landscape.jpg`、`logo.png`
+- 剧目录：`folder.jpg` / `poster.jpg`（poster）、`backdrop.jpg` / `fanart.jpg`（fanart）、`landscape.jpg`、`logo.png`
 - 季海报：`season{NN}-poster.jpg`
 - 单集剧照：`{stem}-thumb.jpg`
 
@@ -296,8 +301,8 @@ NFO **不输出 `<art>`**。Emby / Jellyfin 会按规范文件名自动发现同
 | `season_nfo` | seasonnumber + title | §3 全部（含 ids/actor） |
 | `episode_nfo` | title/season/episode/aired/plot | §4 全部（含 showtitle/actor/fileinfo/ids） |
 | `movie_nfo` | 基础子集 | §5 全部 |
-| `planner.py` 电影海报 | `poster.jpg`（:538） | `folder.jpg` + `backdrop.jpg` + 可选 landscape/logo |
-| `planner.py` 剧集图片 | 仅 `poster.jpg`（:503） | `folder`/`backdrop`/`landscape`/`logo`/`season{NN}-poster`/`-thumb` |
+| `planner.py` 电影海报 | `poster.jpg`（:538） | `folder.jpg` + `poster.jpg` + `backdrop.jpg` + `fanart.jpg` + 可选 landscape/logo |
+| `planner.py` 剧集图片 | 仅 `poster.jpg`（:503） | `folder`/`poster`/`backdrop`/`fanart`/`landscape`/`logo`/`season{NN}-poster`/`-thumb` |
 | `providers/base.py` | 无 actors/keywords/networks 等 | §6.5 字段扩展 |
 | `providers/tmdb.py` | `append_to_response=external_ids` | 追加 credits/keywords/content_ratings/release_dates/images |
 | 配置 | 无 | §6.4 开关 |
@@ -308,8 +313,9 @@ NFO **不输出 `<art>`**。Emby / Jellyfin 会按规范文件名自动发现同
 - 演员 thumb 使用 TMDB `profile_path` 在线地址；无头像时省略标签。
 - 集级 imdb/tvdb 需逐集外部 ID 请求，按"不逐集请求 Provider"的既有约束，仅写入季接口已返回的集 `tmdb` id；其余集级 id 缺失时省略。
 - Bangumi 不逐条目拉取演职员；`credits` 为空时 NFO 省略 actor 标签。
-- 新图片操作用的 role 为既有枚举：`poster`（folder/季海报/剧照）、`fanart`（backdrop）、`other`（landscape/logo）。
-- NFO 不输出 `<art>`；图片按规范文件名落盘，由 Emby/Jellyfin 自动发现。
+- 新图片操作用的 role 为既有枚举：`poster`（folder/poster/季海报/剧照）、`fanart`（backdrop/fanart）、`other`（landscape/logo）。
+- NFO 不输出 `<art>`；图片按规范文件名落盘，由 Emby/Jellyfin/Kodi 自动发现。
+- 海报/背景同时写 Emby 命名（`folder`/`backdrop`）与旧播放器命名（`poster`/`fanart`）；执行器按 URL 缓存下载结果，成对上传不增加网络请求。
 
 ---
 
@@ -318,7 +324,7 @@ NFO **不输出 `<art>`**。Emby / Jellyfin 会按规范文件名自动发现同
 1. **Golden 对照**：以 `docs/examples/绝命毒师/` 的 4 个 NFO 为 golden，构造同内容 metadata 调用生成器，逐字段比对（允许 `dateadded` 差异）。新增 `tests/golden/nfo/`。
 2. **播放器识别**：生成的绝命毒师目录被 Emby 直接识别为剧集，海报/背景/季海报/单集剧照就位，演员表可见且头像来自 TMDB 在线地址（无头像的演员显示默认头像，不裂图）。
 3. **单测**：`test_nfo.py` 覆盖四种类型全字段 + 缺失省略 + XML 转义 + 在线 thumb 拼接（含 `profile_path=null` 时省略 thumb）+ episodeguide；既有测试全部更新通过。
-4. **集成**：`tests/integration/test_metadata_planning.py` 断言 movie 海报落点为 `folder.jpg`、剧集含 `backdrop.jpg` 与 `season01-poster.jpg` 操作。
+4. **集成**：`tests/integration/test_metadata_planning.py` 断言 movie 海报落点为 `folder.jpg` 与 `poster.jpg`、背景含 `backdrop.jpg` 与 `fanart.jpg`，剧集另含 `season01-poster.jpg` 操作。
 5. **回归**：`uv run pytest` 全绿；ruff/mypy 通过。
 6. **可回退**：`nfo_style=kodi_minimal` 时输出与现状一致。
 

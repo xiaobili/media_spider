@@ -207,7 +207,9 @@ async def test_movie_metadata_source_writes_nfo_and_poster(
     }
     assert uploads == {
         "/泥面人 (2026)/folder.jpg": "https://img/poster.jpg",
+        "/泥面人 (2026)/poster.jpg": "https://img/poster.jpg",
         "/泥面人 (2026)/backdrop.jpg": "https://img/backdrop.jpg",
+        "/泥面人 (2026)/fanart.jpg": "https://img/backdrop.jpg",
         "/泥面人 (2026)/landscape.jpg": "https://img/landscape.jpg",
         "/泥面人 (2026)/logo.png": "https://img/logo.png",
     }
@@ -402,7 +404,9 @@ async def test_tv_metadata_generates_all_nfo_kinds(
     }
     assert uploads == {
         "/Show/folder.jpg": "https://img/show.jpg",
+        "/Show/poster.jpg": "https://img/show.jpg",
         "/Show/backdrop.jpg": "https://img/backdrop.jpg",
+        "/Show/fanart.jpg": "https://img/backdrop.jpg",
         "/Show/landscape.jpg": "https://img/landscape.jpg",
         "/Show/logo.png": "https://img/logo.png",
         "/Show/season01-poster.jpg": "https://img/season.jpg",
@@ -666,7 +670,7 @@ async def test_preflight_metadata_checks_target_capabilities(
         )
         plan = await planner.plan(None)
         metadata_ops = [op for op in plan.operations if op.kind in {"write_text", "upload"}]
-        assert [op.kind for op in metadata_ops] == ["write_text", "upload"]
+        assert [op.kind for op in metadata_ops] == ["write_text", "upload", "upload"]
         checked = await planner.preflight(metadata_ops)
 
         assert all(op.status == "pending" for op in checked)
@@ -681,9 +685,10 @@ async def test_preflight_metadata_checks_target_capabilities(
         )
         rejected = await read_only.preflight(metadata_ops)
 
-        assert [op.status for op in rejected] == ["failed", "failed"]
+        assert [op.status for op in rejected] == ["failed", "failed", "failed"]
         assert [op.error for op in rejected] == [
             "端点不支持 write_text",
+            "端点不支持 upload",
             "端点不支持 upload",
         ]
 
@@ -1049,7 +1054,9 @@ async def test_preflight_skips_upload_applied_with_same_source(
     }
     assert uploads == {
         "/A (2020)/folder.jpg": "skipped",
+        "/A (2020)/poster.jpg": "pending",
         "/A (2020)/backdrop.jpg": "pending",
+        "/A (2020)/fanart.jpg": "pending",
     }
 
 
@@ -1348,7 +1355,9 @@ async def test_metadata_fallback_deduplicates_strm_target_equal_to_source(
     )
 
     assert len(ops_by_role(plan, "movie_nfo")) == 1
-    assert len([op for op in plan.operations if op.role == "poster"]) == 1
+    assert {
+        op.target_path for op in plan.operations if op.role == "poster"
+    } == {"/A (2020)/folder.jpg", "/A (2020)/poster.jpg"}
 
 
 class SlowStatEndpoint:

@@ -537,6 +537,9 @@ class Planner:
                 )
 
             def emit_show_images(show_dir: str, metadata: dict[str, Any]) -> None:
+                # Emit both the Emby-style names (folder/backdrop) and the
+                # legacy Kodi/player names (poster/fanart) so either naming
+                # convention is picked up without extra downloads.
                 emit_image(
                     top,
                     "poster",
@@ -546,8 +549,22 @@ class Planner:
                 )
                 emit_image(
                     top,
+                    "poster",
+                    join_logical_path(show_dir, "poster.jpg"),
+                    metadata.get("poster_url"),
+                    "上传海报",
+                )
+                emit_image(
+                    top,
                     "fanart",
                     join_logical_path(show_dir, "backdrop.jpg"),
+                    metadata.get("backdrop_url"),
+                    "上传背景图",
+                )
+                emit_image(
+                    top,
+                    "fanart",
+                    join_logical_path(show_dir, "fanart.jpg"),
                     metadata.get("backdrop_url"),
                     "上传背景图",
                 )
