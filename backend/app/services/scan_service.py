@@ -246,6 +246,11 @@ class ScanService:
             )
         ).all()
         file_by_path = {media_file.path: media_file for media_file in media_files}
+        files_by_path: dict[str, list[MediaFile]] = defaultdict(list)
+        file_by_key: dict[tuple[str, str], MediaFile] = {}
+        for media_file in media_files:
+            files_by_path[media_file.path].append(media_file)
+            file_by_key[(media_file.item_id, media_file.path)] = media_file
 
         video_index: dict[str, list[tuple[str, str]]] = defaultdict(list)
         for media_file in media_files:
@@ -266,7 +271,15 @@ class ScanService:
                 library, media_type, parsed, scanned_file.path, item_by_key, items_by_path
             )
             self._update_leaf(item, parsed, scanned_file, library.id)
-            self._upsert_file(scanned_file, "video", item.id, now, file_by_path)
+            await self._upsert_file(
+                scanned_file,
+                "video",
+                item.id,
+                now,
+                file_by_path,
+                files_by_path,
+                file_by_key,
+            )
             video_index[_dirname(scanned_file.path)].append(
                 (_stem(scanned_file.path), item.id)
             )
@@ -285,14 +298,28 @@ class ScanService:
                     elif merged_item.kind == ItemKind.MOVIE.value:
                         merged_item.source_path = _dirname(pair.new.path)
                     self._update_leaf(merged_item, parsed, pair.new, library.id)
-                self._move_file(record, pair.new, now, file_by_path)
+                await self._move_file(
+                    record,
+                    pair.new,
+                    now,
+                    file_by_path,
+                    files_by_path,
+                    file_by_key,
+                )
                 video_index[_dirname(pair.new.path)].append(
                     (_stem(pair.new.path), record.item_id)
                 )
                 if not parsed.ignored:
                     processed += 1
             else:
-                self._move_file(record, pair.new, now, file_by_path)
+                await self._move_file(
+                    record,
+                    pair.new,
+                    now,
+                    file_by_path,
+                    files_by_path,
+                    file_by_key,
+                )
 
         if run.scan_mode == "full":
             for recorded in diff.unchanged:
@@ -349,8 +376,14 @@ class ScanService:
             item_id = self._companion_item(scanned_file.path, video_index, item_by_key)
             if item_id is None:
                 continue
-            self._upsert_file(
-                scanned_file, scanned_file.role, item_id, now, file_by_path
+            await self._upsert_file(
+                scanned_file,
+                scanned_file.role,
+                item_id,
+                now,
+                file_by_path,
+                files_by_path,
+                file_by_key,
             )
 
         for recorded in diff.missing:
@@ -529,19 +562,24 @@ class ScanService:
         ):
             item.status = ItemStatus.NEEDS_REVIEW.value
 
-    def _upsert_file(
+    async def _upsert_file(
         self,
         scanned_file: ScannedFile,
         role: str,
         item_id: str,
         now: str,
         file_by_path: dict[str, MediaFile],
+        files_by_path: dict[str, list[MediaFile]],
+        file_by_key: dict[tuple[str, str], MediaFile],
     ) -> None:
-        record = file_by_path.get(scanned_file.path)
+        path = scanned_file.path
+        record = file_by_key.get((item_id, path))
+        if record is None:
+            record = file_by_path.get(path)
         if record is None:
             record = MediaFile(
                 item_id=item_id,
-                path=scanned_file.path,
+                path=path,
                 role=role,
                 size=scanned_file.size,
                 mtime_ms=scanned_file.mtime_ms,
@@ -549,31 +587,97 @@ class ScanService:
                 last_seen_at=now,
             )
             self.db.add(record)
-            file_by_path[scanned_file.path] = record
-            return
-        record.item_id = item_id
+            files_by_path[path].append(record)
+        else:
+            # One path must have one current row. Older scans could leave a
+            # duplicate attached to another item (for example a file that was
+            # once classified as a companion of its season folder). Drop those
+            # rows before re-pointing this one, otherwise the unique
+            # (item_id, path) constraint fires at the next flush.
+            for stale in [
+                row for row in files_by_path.get(path, ()) if row is not record
+            ]:
+                await self._drop_file(
+                    stale, file_by_path, files_by_path, file_by_key
+                )
+            if file_by_key.get((record.item_id, path)) is record:
+                file_by_key.pop((record.item_id, path))
+            record.item_id = item_id
         record.role = role
         record.size = scanned_file.size
         record.mtime_ms = scanned_file.mtime_ms
         record.hash = scanned_file.hash
         record.last_seen_at = now
         record.missing_since = None
+        file_by_path[path] = record
+        file_by_key[(item_id, path)] = record
 
-    def _move_file(
+    async def _move_file(
         self,
         record: MediaFile,
         new_file: ScannedFile,
         now: str,
         file_by_path: dict[str, MediaFile],
+        files_by_path: dict[str, list[MediaFile]],
+        file_by_key: dict[tuple[str, str], MediaFile],
     ) -> None:
-        file_by_path.pop(record.path, None)
-        record.path = new_file.path
+        old_path = record.path
+        occupant = file_by_key.get((record.item_id, new_file.path))
+        if occupant is not None and occupant is not record:
+            # The target already has a row for this item: this record is the
+            # duplicate, so drop it and refresh the surviving row.
+            await self._drop_file(record, file_by_path, files_by_path, file_by_key)
+            record = occupant
+            file_by_path[record.path] = record
+        else:
+            if file_by_key.get((record.item_id, old_path)) is record:
+                file_by_key.pop((record.item_id, old_path))
+            if file_by_path.get(old_path) is record:
+                file_by_path.pop(old_path, None)
+            bucket = files_by_path.get(old_path)
+            if bucket is not None:
+                bucket[:] = [row for row in bucket if row is not record]
+                if not bucket:
+                    files_by_path.pop(old_path, None)
+            for stale in [
+                row
+                for row in files_by_path.get(new_file.path, ())
+                if row is not record
+            ]:
+                await self._drop_file(
+                    stale, file_by_path, files_by_path, file_by_key
+                )
+            record.path = new_file.path
+            files_by_path[new_file.path].append(record)
+            file_by_path[new_file.path] = record
+            file_by_key[(record.item_id, new_file.path)] = record
         record.size = new_file.size
         record.mtime_ms = new_file.mtime_ms
         record.hash = new_file.hash
         record.last_seen_at = now
         record.missing_since = None
-        file_by_path[new_file.path] = record
+
+    async def _drop_file(
+        self,
+        record: MediaFile,
+        file_by_path: dict[str, MediaFile],
+        files_by_path: dict[str, list[MediaFile]],
+        file_by_key: dict[tuple[str, str], MediaFile],
+    ) -> None:
+        """Remove a stale duplicate row before its path is reassigned."""
+        if file_by_key.get((record.item_id, record.path)) is record:
+            file_by_key.pop((record.item_id, record.path))
+        if file_by_path.get(record.path) is record:
+            file_by_path.pop(record.path, None)
+        bucket = files_by_path.get(record.path)
+        if bucket is not None:
+            bucket[:] = [row for row in bucket if row is not record]
+            if not bucket:
+                files_by_path.pop(record.path, None)
+        if record in self.db.new:
+            self.db.expunge(record)
+        else:
+            await self.db.delete(record)
 
     @staticmethod
     def _companion_item(

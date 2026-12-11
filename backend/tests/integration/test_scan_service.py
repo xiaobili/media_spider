@@ -253,6 +253,60 @@ async def test_external_rename_is_merged(database: Database, tmp_path: Path) -> 
     assert not any(file.path.endswith("e01.mkv") for file in files)
 
 
+async def test_scan_heals_duplicate_file_rows_at_same_path(
+    database: Database, tmp_path: Path
+) -> None:
+    """A stale duplicate file row must not make the scan crash.
+
+    Older scans (or a reclassification between scans) can leave two
+    ``media_files`` rows on one path, one of them attached to a parent item.
+    When the file changes, ``_upsert_file`` re-attaches that row to the
+    episode item that already owns a row at the same path, and the unique
+    ``(item_id, path)`` constraint fires on flush. The scan must collapse the
+    stale row instead of failing.
+    """
+    media = tmp_path / "media"
+    base = media / "TV" / "Show" / "Season 01"
+    write(base / "e01.mkv", b"v1", 1_700_000_000_001)
+    endpoint_id, library_id = await seed_library(database, media)
+    await run_scan(database, library_id, endpoint_id)
+
+    episode = (await items_of(database, library_id, "episode"))[0]
+    path = "/Show/Season 01/e01.mkv"
+
+    async with database.session_factory() as db:
+        # A stale row left by an older classification. The id is newer than
+        # the episode's, so query order makes this the row the scan picks up.
+        stale_item = MediaItem(
+            library_id=library_id,
+            kind="tv",
+            source_path="/Stale",
+            status="parsed",
+        )
+        db.add(stale_item)
+        await db.flush()
+        db.add(
+            MediaFile(
+                item_id=stale_item.id,
+                path=path,
+                role="video",
+                size=1,
+                mtime_ms=1,
+                last_seen_at="2026-01-01T00:00:00.000Z",
+            )
+        )
+        await db.commit()
+
+    write(base / "e01.mkv", b"v2-changed", 1_700_000_000_100)
+    stats = await run_scan(database, library_id, endpoint_id)
+    assert stats.processed == 1
+
+    async with database.session_factory() as db:
+        rows = list(await db.scalars(select(MediaFile).where(MediaFile.path == path)))
+    assert len(rows) == 1
+    assert rows[0].item_id == episode.id
+
+
 async def test_scope_scan_does_not_touch_other_shows(
     database: Database, tmp_path: Path
 ) -> None:
