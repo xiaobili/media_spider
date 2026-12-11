@@ -213,10 +213,10 @@ async def test_metadata_strm_and_emby_end_to_end(
 
     source_dir = media / "Movies" / "A (2020)"
     assert (source_dir / "movie.nfo").exists()
-    assert (source_dir / "poster.jpg").read_bytes() == PNG_BYTES
+    assert (source_dir / "folder.jpg").read_bytes() == PNG_BYTES
     mirror_dir = mirror / "Mirror" / "Movies" / "A (2020)"
     assert (mirror_dir / "movie.nfo").exists()
-    assert (mirror_dir / "poster.jpg").read_bytes() == PNG_BYTES
+    assert (mirror_dir / "folder.jpg").read_bytes() == PNG_BYTES
 
     nfo = (source_dir / "movie.nfo").read_text(encoding="utf-8")
     assert "<title>A</title>" in nfo

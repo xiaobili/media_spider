@@ -189,6 +189,7 @@ class ScanOptionsDTO(BaseModel):
     hash_mode: HashModeLiteral = "off"
     video_exts: list[str] = Field(default_factory=lambda: list(DEFAULT_VIDEO_EXTS))
     companion_exts: list[str] = Field(default_factory=lambda: list(DEFAULT_COMPANION_EXTS))
+    nfo_style: Literal["emby_full", "kodi_minimal"] = "emby_full"
 
 
 class EndpointRootDTO(BaseModel):

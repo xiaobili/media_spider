@@ -3349,6 +3349,15 @@
             "title": "Min Size Mb",
             "type": "integer"
           },
+          "nfo_style": {
+            "default": "emby_full",
+            "enum": [
+              "emby_full",
+              "kodi_minimal"
+            ],
+            "title": "Nfo Style",
+            "type": "string"
+          },
           "video_exts": {
             "items": {
               "type": "string"

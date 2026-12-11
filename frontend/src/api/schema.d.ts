@@ -1772,6 +1772,12 @@ export interface components {
              * @default 50
              */
             min_size_mb: number;
+            /**
+             * Nfo Style
+             * @default emby_full
+             * @enum {string}
+             */
+            nfo_style: "emby_full" | "kodi_minimal";
             /** Video Exts */
             video_exts?: string[];
         };

@@ -189,6 +189,11 @@ class Planner:
         options = self.library.strm_options_json
         return options if isinstance(options, dict) else {}
 
+    def _nfo_style(self) -> str:
+        options = self.library.scan_options_json
+        style = options.get("nfo_style") if isinstance(options, dict) else None
+        return style if style in {"emby_full", "kodi_minimal"} else "emby_full"
+
     def _source_target_context(self) -> dict[str, Any]:
         return {
             "endpoint_id": self.endpoint.id,
@@ -451,20 +456,77 @@ class Planner:
                 )
 
         if metadata_targets:
+            style = self._nfo_style()
             seen_containers: set[str] = set()
+
+            def emit_image(
+                item: MediaItem,
+                role: str,
+                logical_path: str,
+                url: Any,
+                reason: str,
+            ) -> None:
+                if not isinstance(url, str) or not url:
+                    return
+                emit(
+                    item_id=item.id,
+                    role=role,
+                    logical_path=logical_path,
+                    reason=reason,
+                    source_url=url,
+                    targets=metadata_targets,
+                    confidence=top.confidence,
+                    gate_fields=self._gate_fields(top),
+                )
+
+            def emit_show_images(show_dir: str, metadata: dict[str, Any]) -> None:
+                emit_image(
+                    top,
+                    "poster",
+                    join_logical_path(show_dir, "folder.jpg"),
+                    metadata.get("poster_url"),
+                    "上传海报",
+                )
+                emit_image(
+                    top,
+                    "fanart",
+                    join_logical_path(show_dir, "backdrop.jpg"),
+                    metadata.get("backdrop_url"),
+                    "上传背景图",
+                )
+                emit_image(
+                    top,
+                    "other",
+                    join_logical_path(show_dir, "landscape.jpg"),
+                    metadata.get("landscape_url"),
+                    "上传横幅",
+                )
+                emit_image(
+                    top,
+                    "other",
+                    join_logical_path(show_dir, "logo.png"),
+                    metadata.get("logo_url"),
+                    "上传 Logo",
+                )
+
             for top, leaf, target_video in leaf_records:
                 target_video_dir = _dirname(target_video)
                 target_video_stem = _stem(target_video)
                 is_movie = top.kind == ItemKind.MOVIE.value
                 top_metadata = top.metadata_json or {}
+                show_dir = self._show_dir(target_video)
 
                 # leaf-level NFO (movie.nfo / <episode>.nfo)
                 if is_movie:
-                    nfo_content = nfo_gen.movie_nfo(top_metadata)
+                    nfo_content = nfo_gen.movie_nfo(top_metadata, style=style)
                     nfo_path = join_logical_path(target_video_dir, "movie.nfo")
                     role = "movie_nfo"
                 else:
-                    nfo_content = nfo_gen.episode_nfo(leaf.metadata_json or {})
+                    nfo_content = nfo_gen.episode_nfo(
+                        leaf.metadata_json or {},
+                        showtitle=top_metadata.get("title"),
+                        style=style,
+                    )
                     nfo_path = join_logical_path(
                         target_video_dir, target_video_stem + ".nfo"
                     )
@@ -484,64 +546,60 @@ class Planner:
                 if not is_movie:
                     if top.id not in seen_containers:
                         seen_containers.add(top.id)
-                        show_dir = self._show_dir(target_video)
                         emit(
                             item_id=top.id,
                             role="tvshow_nfo",
                             logical_path=join_logical_path(show_dir, "tvshow.nfo"),
                             reason="生成 NFO",
-                            content=nfo_gen.tvshow_nfo(top_metadata),
+                            content=nfo_gen.tvshow_nfo(top_metadata, style=style),
                             targets=metadata_targets,
                             confidence=top.confidence,
                             gate_fields=self._gate_fields(top),
                         )
-                        poster_url = top_metadata.get("poster_url")
-                        if poster_url:
+                        emit_show_images(show_dir, top_metadata)
+                    season = by_id.get(leaf.parent_id) if leaf.parent_id else None
+                    if season is not None and season.kind == ItemKind.SEASON.value:
+                        season_number = (
+                            season.season if season.season is not None else 1
+                        )
+                        season_metadata = dict(season.metadata_json or {})
+                        season_metadata.setdefault("season", season_number)
+                        if season.id not in seen_containers:
+                            seen_containers.add(season.id)
+                            season_poster = join_logical_path(
+                                show_dir, f"season{season_number:02d}-poster.jpg"
+                            )
                             emit(
-                                item_id=top.id,
-                                role="poster",
-                                logical_path=join_logical_path(show_dir, "poster.jpg"),
-                                reason="上传海报",
-                                source_url=poster_url,
+                                item_id=season.id,
+                                role="nfo",
+                                logical_path=join_logical_path(
+                                    target_video_dir, "season.nfo"
+                                ),
+                                reason="生成 NFO",
+                                content=nfo_gen.season_nfo(season_metadata, style=style),
                                 targets=metadata_targets,
                                 confidence=top.confidence,
                                 gate_fields=self._gate_fields(top),
                             )
-                    season = by_id.get(leaf.parent_id) if leaf.parent_id else None
-                    if (
-                        season is not None
-                        and season.kind == ItemKind.SEASON.value
-                        and season.id not in seen_containers
-                    ):
-                        seen_containers.add(season.id)
-                        emit(
-                            item_id=season.id,
-                            role="nfo",
-                            logical_path=join_logical_path(target_video_dir, "season.nfo"),
-                            reason="生成 NFO",
-                            content=nfo_gen.season_nfo(
-                                season.season if season.season is not None else 1,
-                                (season.metadata_json or {}).get("title"),
-                            ),
-                            targets=metadata_targets,
-                            confidence=top.confidence,
-                            gate_fields=self._gate_fields(top),
-                        )
+                            emit_image(
+                                season,
+                                "poster",
+                                season_poster,
+                                season_metadata.get("poster_url"),
+                                "上传季海报",
+                            )
+                    thumb_name = target_video_stem + "-thumb.jpg"
+                    emit_image(
+                        leaf,
+                        "poster",
+                        join_logical_path(target_video_dir, thumb_name),
+                        (leaf.metadata_json or {}).get("still_url"),
+                        "上传剧照",
+                    )
 
-                # movie-level poster
+                # movie-level images
                 if is_movie:
-                    poster_url = top_metadata.get("poster_url")
-                    if poster_url:
-                        emit(
-                            item_id=top.id,
-                            role="poster",
-                            logical_path=join_logical_path(target_video_dir, "poster.jpg"),
-                            reason="上传海报",
-                            source_url=poster_url,
-                            targets=metadata_targets,
-                            confidence=top.confidence,
-                            gate_fields=self._gate_fields(top),
-                        )
+                    emit_show_images(target_video_dir, top_metadata)
 
         # STRM per strm_targets (independent of metadata_target)
         strm_targets = [

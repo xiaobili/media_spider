@@ -1,7 +1,7 @@
 """Unit-level scraping: search, score, select, fetch and persist."""
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -56,6 +56,21 @@ def _candidate_titles(candidate: CandidateData) -> list[str]:
     return titles
 
 
+def _credits_payload(credits: Sequence[Any]) -> list[dict[str, Any]]:
+    payload: list[dict[str, Any]] = []
+    for credit in credits:
+        payload.append(
+            {
+                "name": credit.name,
+                "role": credit.role,
+                "kind": credit.kind,
+                "order": credit.order,
+                "thumb": credit.thumb_url,
+            }
+        )
+    return payload
+
+
 def _metadata_payload(
     metadata: Metadata, parsed_title: str | None, aliases: list[str] | None = None
 ) -> dict[str, Any]:
@@ -76,6 +91,18 @@ def _metadata_payload(
         "provider": metadata.provider,
         "provider_id": metadata.provider_id,
         "external_ids": dict(metadata.external_ids),
+        "original_language": metadata.original_language,
+        "content_rating": metadata.content_rating,
+        "status": metadata.status,
+        "release_date": metadata.release_date,
+        "first_air_date": metadata.first_air_date,
+        "last_air_date": metadata.last_air_date,
+        "networks": list(metadata.networks),
+        "studios": list(metadata.studios),
+        "keywords": list(metadata.keywords),
+        "credits": _credits_payload(metadata.credits),
+        "landscape_url": metadata.landscape_url,
+        "logo_url": metadata.logo_url,
     }
 
 
@@ -428,8 +455,13 @@ class Scraper:
         children = (
             await self.db.scalars(select(MediaItem).where(MediaItem.parent_id == item.id))
         ).all()
+        season_items = {
+            child.season: child
+            for child in children
+            if child.kind == ItemKind.SEASON.value and child.season is not None
+        }
         episodes = [child for child in children if child.kind == ItemKind.EPISODE.value]
-        for season in [child for child in children if child.kind == ItemKind.SEASON.value]:
+        for season in season_items.values():
             episodes.extend(
                 (
                     await self.db.scalars(
@@ -448,6 +480,20 @@ class Scraper:
                 season_metadata = await provider.fetch_season(metadata.provider_id, number)
             except ProviderError:
                 continue
+            season_item = season_items.get(number)
+            if season_item is not None:
+                season_item.metadata_json = {
+                    "season": number,
+                    "title": season_metadata.title,
+                    "overview": season_metadata.overview,
+                    "air_date": season_metadata.air_date,
+                    "poster_url": season_metadata.poster_url,
+                    "tvdb_id": season_metadata.tvdb_id,
+                    "tmdb_id": season_metadata.tmdb_id,
+                    "credits": _credits_payload(
+                        season_metadata.credits or metadata.credits
+                    ),
+                }
             for episode_meta in season_metadata.episodes:
                 for episode in episodes:
                     if (
@@ -461,4 +507,9 @@ class Scraper:
                             "air_date": episode_meta.air_date,
                             "season": number,
                             "episode": episode_meta.episode,
+                            "overview": episode_meta.overview,
+                            "rating": episode_meta.rating,
+                            "still_url": episode_meta.still_url,
+                            "external_ids": dict(episode_meta.external_ids),
+                            "credits": _credits_payload(episode_meta.credits),
                         }

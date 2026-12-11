@@ -195,6 +195,228 @@ async def test_tv_metadata_and_episodes() -> None:
 
 
 @respx.mock
+async def test_tv_metadata_includes_emby_fields_and_credits() -> None:
+    respx.get(f"{API_BASE}/tv/2").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 2,
+                "name": "绝命毒师",
+                "original_name": "Breaking Bad",
+                "original_language": "en",
+                "first_air_date": "2008-01-20",
+                "last_air_date": "2013-09-29",
+                "status": "Ended",
+                "overview": "overview",
+                "genres": [{"name": "剧情"}],
+                "networks": [{"name": "AMC"}],
+                "keywords": {"results": [{"name": "drugs"}]},
+                "content_ratings": {
+                    "results": [{"iso_3166_1": "US", "rating": "TV-MA"}]
+                },
+                "credits": {
+                    "cast": [
+                        {
+                            "name": "布莱恩·克兰斯顿",
+                            "character": "Walter White",
+                            "order": 0,
+                            "profile_path": "/bryan.jpg",
+                        }
+                    ],
+                    "crew": [
+                        {
+                            "name": "文斯·吉利根",
+                            "job": "Creator",
+                            "department": "Writing",
+                            "profile_path": None,
+                        }
+                    ],
+                },
+                "images": {
+                    "logos": [{"file_path": "/logo.png", "iso_639_1": "en"}],
+                    "backdrops": [{"file_path": "/land.jpg"}],
+                },
+                "seasons": [
+                    {
+                        "season_number": 1,
+                        "name": "第 1 季",
+                        "overview": "季简介",
+                        "air_date": "2008-01-19",
+                        "poster_path": "/season.jpg",
+                        "id": 3572,
+                    }
+                ],
+                "external_ids": {
+                    "imdb_id": "tt0903747",
+                    "tvdb_id": 81189,
+                    "tvrage_id": 18164,
+                },
+            },
+        )
+    )
+    client = httpx.AsyncClient()
+    provider = TMDBProvider(api_key="key", client=client)
+    try:
+        metadata = await provider.fetch("2", MediaType.TV)
+    finally:
+        await client.aclose()
+
+    assert metadata.original_language == "en"
+    assert metadata.content_rating == "TV-MA"
+    assert metadata.status == "Ended"
+    assert metadata.first_air_date == "2008-01-20"
+    assert metadata.last_air_date == "2013-09-29"
+    assert metadata.networks == ("AMC",)
+    assert metadata.keywords == ("drugs",)
+    assert metadata.logo_url == "https://image.tmdb.org/t/p/w500/logo.png"
+    assert metadata.landscape_url == "https://image.tmdb.org/t/p/w1280/land.jpg"
+    assert [credit.name for credit in metadata.credits] == [
+        "布莱恩·克兰斯顿",
+        "文斯·吉利根",
+    ]
+    assert metadata.credits[0].kind == "Actor"
+    assert metadata.credits[0].role == "Walter White"
+    assert metadata.credits[0].thumb_url == "https://image.tmdb.org/t/p/w185/bryan.jpg"
+    assert metadata.credits[1].kind == "Creator"
+    assert metadata.credits[1].thumb_url is None
+    season = metadata.seasons[0]
+    assert season.title == "第 1 季"
+    assert season.overview == "季简介"
+    assert season.air_date == "2008-01-19"
+    assert season.poster_url == "https://image.tmdb.org/t/p/w500/season.jpg"
+    assert season.tmdb_id == "3572"
+
+
+@respx.mock
+async def test_season_episodes_include_credits_and_still() -> None:
+    respx.get(f"{API_BASE}/tv/2/season/1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "season_number": 1,
+                "name": "第 1 季",
+                "overview": "季简介",
+                "air_date": "2008-01-19",
+                "poster_path": "/season.jpg",
+                "id": 3572,
+                "episodes": [
+                    {
+                        "id": 62085,
+                        "episode_number": 1,
+                        "name": "向导",
+                        "overview": "集简介",
+                        "air_date": "2008-01-19",
+                        "still_path": "/still.jpg",
+                        "vote_average": 8.51,
+                        "crew": [
+                            {
+                                "name": "文斯·吉利根",
+                                "job": "Director",
+                                "department": "Directing",
+                                "profile_path": "/vince.jpg",
+                            },
+                            {
+                                "name": "文斯·吉利根",
+                                "job": "Writer",
+                                "department": "Writing",
+                                "profile_path": "/vince.jpg",
+                            },
+                        ],
+                        "guest_stars": [
+                            {
+                                "name": "Aaron Hill",
+                                "character": "Jock",
+                                "order": 500,
+                                "profile_path": None,
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+    )
+    client = httpx.AsyncClient()
+    provider = TMDBProvider(api_key="key", client=client)
+    try:
+        season = await provider.fetch_season("2", 1)
+    finally:
+        await client.aclose()
+
+    assert season.title == "第 1 季"
+    assert season.overview == "季简介"
+    assert season.poster_url == "https://image.tmdb.org/t/p/w500/season.jpg"
+    assert season.tmdb_id == "3572"
+    episode = season.episodes[0]
+    assert episode.overview == "集简介"
+    assert episode.rating == 8.51
+    assert episode.still_url == "https://image.tmdb.org/t/p/w300/still.jpg"
+    assert episode.external_ids == {"tmdb": "62085"}
+    assert [(credit.name, credit.kind) for credit in episode.credits] == [
+        ("文斯·吉利根", "Director"),
+        ("文斯·吉利根", "Writer"),
+        ("Aaron Hill", "GuestStar"),
+    ]
+    assert episode.credits[0].thumb_url == "https://image.tmdb.org/t/p/w185/vince.jpg"
+
+
+@respx.mock
+async def test_movie_metadata_includes_rating_and_credits() -> None:
+    respx.get(f"{API_BASE}/movie/1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 1,
+                "title": "泥面人",
+                "original_title": "The Clay Man",
+                "original_language": "zh",
+                "release_date": "2026-01-02",
+                "status": "Released",
+                "runtime": 118,
+                "genres": [{"name": "剧情"}],
+                "production_companies": [{"name": "Studio A"}],
+                "keywords": {"keywords": [{"name": "clay"}]},
+                "release_dates": {
+                    "results": [
+                        {
+                            "iso_3166_1": "US",
+                            "release_dates": [{"certification": "R"}],
+                        }
+                    ]
+                },
+                "credits": {
+                    "cast": [
+                        {
+                            "name": "主演",
+                            "character": "Hero",
+                            "order": 0,
+                            "profile_path": "/hero.jpg",
+                        }
+                    ],
+                    "crew": [
+                        {"name": "导演", "job": "Director", "department": "Directing"}
+                    ],
+                },
+                "external_ids": {"imdb_id": "tt0000042"},
+            },
+        )
+    )
+    client = httpx.AsyncClient()
+    provider = TMDBProvider(api_key="key", client=client)
+    try:
+        metadata = await provider.fetch("1", MediaType.MOVIE)
+    finally:
+        await client.aclose()
+
+    assert metadata.content_rating == "R"
+    assert metadata.status == "Released"
+    assert metadata.original_language == "zh"
+    assert metadata.studios == ("Studio A",)
+    assert metadata.keywords == ("clay",)
+    assert metadata.credits[0].kind == "Actor"
+    assert metadata.credits[1].kind == "Director"
+
+
+@respx.mock
 async def test_auth_error_is_not_retried() -> None:
     route = respx.get(f"{API_BASE}/search/movie").mock(
         return_value=httpx.Response(401, json={"status_message": "invalid key"})

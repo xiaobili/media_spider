@@ -169,6 +169,9 @@ async def test_movie_metadata_source_writes_nfo_and_poster(
             "year": 2026,
             "overview": "A plot.",
             "poster_url": "https://img/poster.jpg",
+            "backdrop_url": "https://img/backdrop.jpg",
+            "landscape_url": "https://img/landscape.jpg",
+            "logo_url": "https://img/logo.png",
         },
     )
     await add_file(database, item_id, "/泥面人/old.mkv")
@@ -187,12 +190,18 @@ async def test_movie_metadata_source_writes_nfo_and_poster(
     assert nfo.payload["target"]["endpoint_id"] == endpoint_id
     assert nfo.payload["target"]["root_path"] == "/Movies"
 
-    posters = [op for op in plan.operations if op.kind == "upload" and op.role == "poster"]
-    assert len(posters) == 1
-    poster = posters[0]
-    assert poster.target_path == "/泥面人 (2026)/poster.jpg"
-    assert poster.payload["source_url"] == "https://img/poster.jpg"
-    assert "local_path" not in poster.payload
+    uploads = {
+        op.target_path: op.payload["source_url"]
+        for op in plan.operations
+        if op.kind == "upload"
+    }
+    assert uploads == {
+        "/泥面人 (2026)/folder.jpg": "https://img/poster.jpg",
+        "/泥面人 (2026)/backdrop.jpg": "https://img/backdrop.jpg",
+        "/泥面人 (2026)/landscape.jpg": "https://img/landscape.jpg",
+        "/泥面人 (2026)/logo.png": "https://img/logo.png",
+    }
+    assert "<art>" not in nfo.payload["content"]
 
 
 async def test_no_metadata_options_produces_no_metadata_ops(
@@ -307,7 +316,14 @@ async def test_tv_metadata_generates_all_nfo_kinds(
         path="/Show",
         title="Show",
         year=2023,
-        metadata={"title": "Show", "year": 2023, "poster_url": "https://img/show.jpg"},
+        metadata={
+            "title": "Show",
+            "year": 2023,
+            "poster_url": "https://img/show.jpg",
+            "backdrop_url": "https://img/backdrop.jpg",
+            "landscape_url": "https://img/landscape.jpg",
+            "logo_url": "https://img/logo.png",
+        },
     )
     season = await add_item(
         database,
@@ -316,6 +332,12 @@ async def test_tv_metadata_generates_all_nfo_kinds(
         path="/Show/Season 01",
         season=1,
         parent_id=show,
+        metadata={
+            "season": 1,
+            "title": "第 1 季",
+            "overview": "季简介",
+            "poster_url": "https://img/season.jpg",
+        },
     )
     episode = await add_item(
         database,
@@ -325,7 +347,12 @@ async def test_tv_metadata_generates_all_nfo_kinds(
         season=1,
         episode=1,
         parent_id=season,
-        metadata={"title": "Pilot", "season": 1, "episode": 1},
+        metadata={
+            "title": "Pilot",
+            "season": 1,
+            "episode": 1,
+            "still_url": "https://img/still.jpg",
+        },
     )
     await add_file(database, episode, "/Show/Season 01/old.mkv")
 
@@ -334,6 +361,8 @@ async def test_tv_metadata_generates_all_nfo_kinds(
     tvshow = ops_by_role(plan, "tvshow_nfo")
     assert len(tvshow) == 1
     assert tvshow[0].target_path == "/Show/tvshow.nfo"
+    assert "<showtitle>" not in tvshow[0].payload["content"]
+    assert "<art>" not in tvshow[0].payload["content"]
 
     season_nfo = [
         op
@@ -342,17 +371,33 @@ async def test_tv_metadata_generates_all_nfo_kinds(
     ]
     assert len(season_nfo) == 1
     assert season_nfo[0].target_path == "/Show/Season 01/season.nfo"
+    season_content = season_nfo[0].payload["content"]
+    assert "<title>第 1 季</title>" in season_content
+    assert "<plot>季简介</plot>" in season_content
+    assert "<art>" not in season_content
 
     episode_nfo = ops_by_role(plan, "episode_nfo")
     assert len(episode_nfo) == 1
     assert episode_nfo[0].target_path == "/Show/Season 01/Show - S01E01.nfo"
-    assert "<episodedetails>" in episode_nfo[0].payload["content"]
-    assert "<title>Pilot</title>" in episode_nfo[0].payload["content"]
+    episode_content = episode_nfo[0].payload["content"]
+    assert "<episodedetails>" in episode_content
+    assert "<title>Pilot</title>" in episode_content
+    assert "<showtitle>Show</showtitle>" in episode_content
+    assert "<art>" not in episode_content
 
-    # show poster goes to show dir
-    posters = [op for op in plan.operations if op.kind == "upload" and op.role == "poster"]
-    assert len(posters) == 1
-    assert posters[0].target_path == "/Show/poster.jpg"
+    uploads = {
+        op.target_path: op.payload["source_url"]
+        for op in plan.operations
+        if op.kind == "upload"
+    }
+    assert uploads == {
+        "/Show/folder.jpg": "https://img/show.jpg",
+        "/Show/backdrop.jpg": "https://img/backdrop.jpg",
+        "/Show/landscape.jpg": "https://img/landscape.jpg",
+        "/Show/logo.png": "https://img/logo.png",
+        "/Show/season01-poster.jpg": "https://img/season.jpg",
+        "/Show/Season 01/Show - S01E01-thumb.jpg": "https://img/still.jpg",
+    }
 
 
 async def test_metadata_target_mirror_uses_mirror_endpoint(
@@ -675,6 +720,46 @@ async def add_endpoint(
         db.add(endpoint)
         await db.commit()
         return endpoint.id
+
+
+async def test_nfo_style_kodi_minimal_falls_back(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, endpoint_id = await seed(
+        database,
+        media,
+        root_path="/Movies",
+        media_type="movie",
+        strm_options={"metadata_target": "source"},
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.scan_options_json = {"nfo_style": "kodi_minimal"}
+        await db.commit()
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={"title": "A", "year": 2020, "overview": "plot"},
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    plan = await run_plan(
+        database, library_id, endpoint_id, DEFAULT_TEMPLATES[MediaType.MOVIE]
+    )
+
+    [nfo] = ops_by_role(plan, "movie_nfo")
+    content = nfo.payload["content"]
+    assert "<dateadded>" not in content
+    assert "<lockdata>" not in content
+    assert "<title>A</title>" in content
+    assert "<plot>plot</plot>" in content
 
 
 async def test_preflight_checks_foreign_target_not_source(

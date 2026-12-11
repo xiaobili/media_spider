@@ -29,18 +29,46 @@ class CandidateData:
 
 
 @dataclass(frozen=True, slots=True)
+class PersonCredit:
+    """Cast or crew member normalized for NFO generation.
+
+    ``kind`` is the Emby actor ``type`` (Actor / GuestStar / Director /
+    Writer / Producer / Creator). ``role`` is the character (cast) or job
+    (crew). ``thumb_url`` is an online image URL, never a local path.
+    """
+
+    name: str
+    role: str | None = None
+    kind: str = "Actor"
+    order: int | None = None
+    thumb_url: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class EpisodeMeta:
     episode: int
     title: str | None = None
     air_date: str | None = None
     season: int = 1
     kind: str = "regular"
+    overview: str | None = None
+    rating: float | None = None
+    still_url: str | None = None
+    external_ids: dict[str, str] = field(default_factory=dict)
+    credits: tuple[PersonCredit, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class SeasonMetadata:
     season: int
     episodes: tuple[EpisodeMeta, ...] = ()
+    title: str | None = None
+    overview: str | None = None
+    air_date: str | None = None
+    poster_url: str | None = None
+    tvdb_id: str | None = None
+    tmdb_id: str | None = None
+    credits: tuple[PersonCredit, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +86,18 @@ class Metadata:
     runtime_minutes: int | None = None
     external_ids: dict[str, str] = field(default_factory=dict)
     seasons: tuple[SeasonMetadata, ...] = ()
+    original_language: str | None = None
+    content_rating: str | None = None
+    status: str | None = None
+    release_date: str | None = None
+    first_air_date: str | None = None
+    last_air_date: str | None = None
+    networks: tuple[str, ...] = ()
+    studios: tuple[str, ...] = ()
+    keywords: tuple[str, ...] = ()
+    credits: tuple[PersonCredit, ...] = ()
+    landscape_url: str | None = None
+    logo_url: str | None = None
 
 
 class ScrapeProvider(Protocol):

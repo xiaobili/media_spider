@@ -11,6 +11,7 @@ from app.providers.base import (
     CandidateData,
     EpisodeMeta,
     Metadata,
+    PersonCredit,
     ScrapeQuery,
     SeasonMetadata,
 )
@@ -347,8 +348,34 @@ async def test_tv_metadata_distributes_episode_titles(database: Database) -> Non
         seasons={
             1: SeasonMetadata(
                 season=1,
+                title="第 1 季",
+                overview="季简介",
+                air_date="2008-01-19",
+                poster_url="https://img/season.jpg",
+                tmdb_id="3572",
                 episodes=(
-                    EpisodeMeta(episode=1, title="第一集"),
+                    EpisodeMeta(
+                        episode=1,
+                        title="第一集",
+                        overview="集简介",
+                        rating=8.5,
+                        still_url="https://img/still.jpg",
+                        external_ids={"tmdb": "62085"},
+                        credits=(
+                            PersonCredit(
+                                name="导演",
+                                kind="Director",
+                                role="Director",
+                                thumb_url="https://img/vince.jpg",
+                            ),
+                            PersonCredit(
+                                name="客串",
+                                kind="GuestStar",
+                                role="Jock",
+                                order=500,
+                            ),
+                        ),
+                    ),
                     EpisodeMeta(episode=2, title="第二集"),
                 ),
             )
@@ -366,12 +393,33 @@ async def test_tv_metadata_distributes_episode_titles(database: Database) -> Non
                 )
             )
         )
+        season = await db.scalar(
+            select(MediaItem).where(
+                MediaItem.library_id == library.id, MediaItem.kind == "season"
+            )
+        )
         titles = {item.episode_start: item.parsed_title for item in episodes}
+        first = next(item for item in episodes if item.episode_start == 1)
+        first_metadata = first.metadata_json
+        season_metadata = season.metadata_json if season is not None else None
         candidates = await db.scalar(
             select(func.count()).select_from(Candidate).where(Candidate.item_id == show_id)
         )
     assert titles == {1: "第一集", 2: "第二集"}
     assert candidates == 1
+    assert first_metadata["overview"] == "集简介"
+    assert first_metadata["rating"] == 8.5
+    assert first_metadata["still_url"] == "https://img/still.jpg"
+    assert first_metadata["external_ids"] == {"tmdb": "62085"}
+    assert [credit["kind"] for credit in first_metadata["credits"]] == [
+        "Director",
+        "GuestStar",
+    ]
+    assert season_metadata is not None
+    assert season_metadata["title"] == "第 1 季"
+    assert season_metadata["overview"] == "季简介"
+    assert season_metadata["poster_url"] == "https://img/season.jpg"
+    assert season_metadata["tmdb_id"] == "3572"
 
 
 async def test_override_skips_search(database: Database) -> None:
