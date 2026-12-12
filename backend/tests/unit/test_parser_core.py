@@ -43,6 +43,56 @@ def test_leading_digit_fallback() -> None:
     assert parsed.episode_end == 7
 
 
+_ZW_NAME = "0\u200b\u200b\u200c1\u200d\u200c\u200b.mp4"
+
+
+def test_zero_width_characters_inside_episode_number() -> None:
+    # Cloud drives and chat apps smuggle zero-width characters into names;
+    # the file displays as "01.mp4" but the digits are split by Cf chars.
+    parsed = parse_file(f"/玉茗茶骨/{_ZW_NAME}", MediaType.TV)
+
+    assert parsed.title == "玉茗茶骨"
+    assert parsed.episode_start == 1
+    assert parsed.episode_end == 1
+    assert "episode missing" not in parsed.warnings
+
+
+def test_zero_width_characters_do_not_pollute_title() -> None:
+    parsed = parse_file("/亮\u200b剑/01.mp4", MediaType.TV)
+
+    assert parsed.title == "亮剑"
+    assert parsed.episode_start == 1
+
+
+def test_episode_glued_to_show_title() -> None:
+    parsed = parse_file("/亮剑/亮剑01.mp4", MediaType.TV)
+
+    assert parsed.title == "亮剑"
+    assert parsed.episode_start == 1
+    assert parsed.episode_end == 1
+
+
+def test_glued_numeric_suffix_must_match_show_title() -> None:
+    parsed = parse_file("/Show/Extras2024.mp4", MediaType.TV)
+
+    assert parsed.episode_start is None
+
+
+def test_four_digit_year_glued_to_title_is_not_an_episode() -> None:
+    parsed = parse_file("/Show/Show2024.mp4", MediaType.TV)
+
+    assert parsed.episode_start is None
+
+
+def test_year_in_show_directory_is_not_a_season() -> None:
+    parsed = parse_file("/亮剑 (2005)/01.mp4", MediaType.TV)
+
+    assert parsed.title == "亮剑"
+    assert parsed.year == 2005
+    assert parsed.season == 1
+    assert parsed.episode_start == 1
+
+
 def test_multi_episode_range() -> None:
     parsed = parse_file("/Show/01-02.mkv", MediaType.TV)
 

@@ -127,6 +127,11 @@ class ParsedFile:
 
 def _normalize_text(text: str) -> str:
     value = unicodedata.normalize("NFC", text)
+    # Cloud drives hide zero-width joiners/spaces inside otherwise plain
+    # names (``0<ZWSP>1.mp4`` renders as ``01.mp4``). They carry no semantic
+    # meaning, and leaving them in splits digit runs so the episode fallback
+    # only sees the first digit. Strip every format character before parsing.
+    value = "".join(char for char in value if unicodedata.category(char) != "Cf")
     value = re.sub(r"[丨｜~～]", " ", value)
     return re.sub(r"\s+", " ", value).strip()
 
@@ -281,6 +286,21 @@ def _episode_from_name(stem: str) -> int | None:
     return None
 
 
+def _episode_after_title(stem: str, title_hint: str) -> int | None:
+    """Recover ``Show01``-style episodes where the title is glued to the number.
+
+    Only the show title taken from the parent directory qualifies as prefix,
+    and the suffix is limited to three digits so a four-digit year
+    (``Show2024``) is not mistaken for an episode.
+    """
+    hint = _nfkc(title_hint)
+    if not hint or not stem.startswith(hint):
+        return None
+    remainder = stem[len(hint) :].strip(" ._-—–:：")
+    match = re.fullmatch(r"(\d{1,3})(?:v\d+)?", remainder)
+    return int(match.group(1)) if match else None
+
+
 def _special_episode(stem: str) -> tuple[EpisodeKind, int | None] | None:
     for kind, pattern in _SPECIAL_PATTERNS:
         match = pattern.search(stem)
@@ -400,6 +420,14 @@ def parse_file(relative_path: str, media_type: MediaType) -> ParsedFile:
 
     guessit_season_value = info.get("season")
     season = season_from_dir or _first_int(guessit_season_value)
+    if (
+        season_from_dir is None
+        and season is not None
+        and (season >= 1900 or season == year)
+    ):
+        # guessit reads a year in the release path as the season when the
+        # filename carries only a bare episode number (``Show (2005)/01.mp4``).
+        season = None
     if isinstance(guessit_season_value, list) and len(guessit_season_value) > 1:
         warnings.append("season ambiguous")
     if season is None and layout != Layout.MOVIE:
@@ -412,6 +440,8 @@ def parse_file(relative_path: str, media_type: MediaType) -> ParsedFile:
         warnings.append("episode ambiguous")
     if episode_start is None and layout != Layout.MOVIE:
         episode_start = _episode_from_name(normalized_stem)
+    if episode_start is None and layout != Layout.MOVIE and hint:
+        episode_start = _episode_after_title(normalized_stem, hint)
     if episode_start is not None and episode_end is None:
         episode_end = episode_start
 
