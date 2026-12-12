@@ -317,6 +317,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/host/mkdir": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mkdir Host Directory
+         * @description Create one directory on the server host for local mount points.
+         */
+        post: operations["mkdir_host_directory_api_host_mkdir_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/items": {
         parameters: {
             query?: never;
@@ -1205,6 +1225,16 @@ export interface components {
              * @enum {string}
              */
             worker: "idle" | "running" | "stopped";
+        };
+        /** HostMkdirDTO */
+        HostMkdirDTO: {
+            /** Path */
+            path: string;
+        };
+        /** HostMkdirResultDTO */
+        HostMkdirResultDTO: {
+            /** Path */
+            path: string;
         };
         /** ItemDetailDTO */
         ItemDetailDTO: {
@@ -2645,6 +2675,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PathBrowseDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mkdir_host_directory_api_host_mkdir_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostMkdirDTO"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostMkdirResultDTO"];
                 };
             };
             /** @description Validation Error */

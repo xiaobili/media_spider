@@ -1,5 +1,5 @@
 import { apiRequest } from '@/api/client'
-import type { PathBrowseDTO } from '@/api/types'
+import type { HostMkdirResultDTO, PathBrowseDTO } from '@/api/types'
 
 /**
  * Where the picker reads directories from:
@@ -43,4 +43,11 @@ export function browsePath(
     })
   }
   return apiRequest<PathBrowseDTO>('/api/host/browse', { query })
+}
+
+export function createHostDirectory(path: string): Promise<HostMkdirResultDTO> {
+  return apiRequest<HostMkdirResultDTO>('/api/host/mkdir', {
+    method: 'POST',
+    body: { path },
+  })
 }

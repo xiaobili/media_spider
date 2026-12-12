@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { browsePath } from './pathPicker'
+import { browsePath, createHostDirectory } from './pathPicker'
 
 const { apiRequestMock } = vi.hoisted(() => ({ apiRequestMock: vi.fn() }))
 
@@ -57,5 +57,22 @@ describe('browsePath', () => {
     expect(apiRequestMock).toHaveBeenCalledWith('/api/host/browse', {
       query: { path: '/media', page: 1, page_size: 200 },
     })
+  })
+})
+
+describe('createHostDirectory', () => {
+  beforeEach(() => {
+    apiRequestMock.mockReset()
+    apiRequestMock.mockResolvedValue({ path: '/mnt/media' })
+  })
+
+  it('posts the absolute path to the host mkdir endpoint', async () => {
+    const result = await createHostDirectory('/mnt/media')
+
+    expect(apiRequestMock).toHaveBeenCalledWith('/api/host/mkdir', {
+      method: 'POST',
+      body: { path: '/mnt/media' },
+    })
+    expect(result).toEqual({ path: '/mnt/media' })
   })
 })
