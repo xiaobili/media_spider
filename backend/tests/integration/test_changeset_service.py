@@ -1,11 +1,14 @@
+import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from app.core.errors import AppError, ErrorCode, PreflightError
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
+from app.pipeline.planner import Planner
 from app.services import changeset_service
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 
 @pytest.fixture
@@ -230,6 +233,70 @@ async def test_patch_operation_target_and_enabled(
             enabled=True,
         )
         assert enabled_again.status == "pending"
+
+
+async def test_update_operation_does_not_lock_writes_during_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preflight performs provider I/O; it must run without a write transaction.
+
+    A pending edit flushed before preflight holds SQLite's single writer lock
+    for the whole network round trip, so concurrent writers (an apply or the
+    session touch) fail with "database is locked".
+    """
+    database = Database(
+        f"sqlite+aiosqlite:///{tmp_path / 'locked.db'}", busy_timeout_ms=100
+    )
+    await database.create_all()
+    try:
+        media = tmp_path / "media"
+        write(media / "Movies" / "泥面人" / "old.mkv")
+        library_id, _ = await seed(database, media)
+        await add_movie(database, library_id, name="泥面人", file_path="/泥面人/old.mkv")
+
+        async with database.session_factory() as db:
+            changeset = await changeset_service.create_changeset(
+                db, library_id=library_id
+            )
+            operations = await changeset_service.get_operations(db, changeset.id)
+            video = next(op for op in operations if op.role == "video")
+            changeset_id = changeset.id
+            video_id = video.id
+
+        inside = asyncio.Event()
+        release = asyncio.Event()
+
+        async def blocking_preflight(
+            planner: Planner, operations: object
+        ) -> list[object]:
+            await planner.db.execute(text("select 1"))
+            inside.set()
+            await release.wait()
+            return [replace(op, status="pending") for op in operations]  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Planner, "preflight", blocking_preflight)
+
+        async def patch() -> None:
+            async with database.session_factory() as db:
+                await changeset_service.update_operation(
+                    db,
+                    changeset_id=changeset_id,
+                    operation_id=video_id,
+                    target_path="/泥面人 (2026)/自定义.mkv",
+                    target_provided=True,
+                )
+
+        task = asyncio.create_task(patch())
+        await asyncio.wait_for(inside.wait(), timeout=5)
+        try:
+            async with database.session_factory() as db:
+                await db.execute(text("UPDATE change_sets SET status = status"))
+                await db.commit()
+        finally:
+            release.set()
+            await asyncio.wait_for(task, timeout=5)
+    finally:
+        await database.dispose()
 
 
 async def test_patch_conflicting_target_marks_failed(

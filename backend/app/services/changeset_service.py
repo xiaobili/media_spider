@@ -333,17 +333,19 @@ async def update_operation(
     if endpoint is None:
         raise NotFoundError("端点不存在")
 
+    new_target_path = operation.target_path
+    new_kind = operation.kind
     if target_provided:
         if target_path is None:
             raise ValidationError("target_path 不能为空")
         try:
-            operation.target_path = normalize_logical_path(target_path)
+            new_target_path = normalize_logical_path(target_path)
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
         if operation.kind in (OpKind.RENAME.value, OpKind.MOVE.value):
             source_dir = (operation.source_path or "").rpartition("/")[0] or "/"
-            target_dir = operation.target_path.rpartition("/")[0] or "/"
-            operation.kind = (
+            target_dir = new_target_path.rpartition("/")[0] or "/"
+            new_kind = (
                 OpKind.RENAME.value
                 if source_dir == target_dir
                 else OpKind.MOVE.value
@@ -354,38 +356,51 @@ async def update_operation(
     if enabled is not None:
         current_enabled = enabled
     payload["enabled"] = current_enabled
-    operation.payload_json = payload
 
     if not current_enabled:
-        operation.status = OpStatus.SKIPPED.value
-        operation.error = None
+        status = OpStatus.SKIPPED.value
+        error = None
         payload.pop("gate", None)
-        operation.payload_json = payload
-        flag_modified(operation, "payload_json")
     else:
-        operation.status = OpStatus.PENDING.value
-        operation.error = None
+        # Preflight performs provider I/O. Build the candidate draft and run it
+        # before mutating ``operation``: a flush here would hold SQLite's single
+        # writer lock across every network round trip, making unrelated writers
+        # (an apply, the session touch) fail with "database is locked".
+        draft = await _operation_draft(db, operation)
         adapter = build_adapter(endpoint)
         try:
             planner = Planner(db, library, endpoint, adapter, "")
-            draft = await _operation_draft(db, operation)
             checked = await planner.preflight(
-                [replace(draft, status=OpStatus.PENDING.value)]
+                [
+                    replace(
+                        draft,
+                        kind=new_kind,
+                        target_path=new_target_path,
+                        payload=payload,
+                        status=OpStatus.PENDING.value,
+                        error=None,
+                    )
+                ]
             )
             result = checked[0]
         finally:
             await close_adapter(adapter)
-        operation.status = result.status
-        operation.error = result.error
-        if operation.status == OpStatus.PENDING.value and not payload.get("gate"):
+        status = result.status
+        error = result.error
+        if status == OpStatus.PENDING.value and not payload.get("gate"):
             [payload["gate"]] = gating_service.assign_gates(
                 [result],
                 apply_policy=library.apply_policy,
                 auto_threshold=library.auto_threshold,
                 review_threshold=library.review_threshold,
             )
-        operation.payload_json = payload
-        flag_modified(operation, "payload_json")
+
+    operation.target_path = new_target_path
+    operation.kind = new_kind
+    operation.status = status
+    operation.error = error
+    operation.payload_json = payload
+    flag_modified(operation, "payload_json")
 
     operations = await get_operations(db, changeset_id)
     items = int((changeset.stats_json or {}).get("items", 0))

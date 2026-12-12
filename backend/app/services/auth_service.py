@@ -1,8 +1,10 @@
 """Authentication, session lifecycle and first-run setup."""
 
+import logging
 from datetime import timedelta
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import (
@@ -14,6 +16,8 @@ from app.core.crypto import (
 )
 from app.core.time import parse_iso, to_iso, utc_now
 from app.db.models import SessionRow, User
+
+logger = logging.getLogger(__name__)
 
 IDLE_TIMEOUT = timedelta(hours=24)
 LAST_SEEN_REFRESH = timedelta(minutes=1)
@@ -76,7 +80,8 @@ async def create_session(
 async def authenticate_token(
     db: AsyncSession, raw_token: str
 ) -> tuple[User, SessionRow] | None:
-    session = await db.get(SessionRow, hash_session_token(raw_token))
+    session_id = hash_session_token(raw_token)
+    session = await db.get(SessionRow, session_id)
     if session is None:
         return None
 
@@ -94,7 +99,20 @@ async def authenticate_token(
 
     if now - last_seen > LAST_SEEN_REFRESH:
         session.last_seen_at = to_iso(now)
-        await db.commit()
+        try:
+            await db.commit()
+        except OperationalError:
+            # last_seen_at is best-effort telemetry. A concurrent long writer
+            # (for example a slow preflight) must not turn authentication, or
+            # the rest of the request, into a 500.
+            await db.rollback()
+            session = await db.get(SessionRow, session_id)
+            if session is None:
+                return None
+            logger.warning(
+                "session last_seen_at update skipped",
+                extra={"event": "auth.session.touch"},
+            )
 
     user = await db.get(User, session.user_id)
     if user is None:
