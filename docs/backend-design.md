@@ -1842,6 +1842,8 @@ SSE 线格式：`id: <run_logs.id | 进度序号>`、`event: <类型>`、`data: 
 2. 创建 `seen: dict[path, FileInfo]`、`ok_dirs`、`failed_dirs`。
 3. 深度优先遍历：
    - 每个目录分页列出（本地 `os.scandir`；OpenList 分页）。
+   - OpenList 列目录时强制 `refresh=true`（每个目录首页一次），绕过其目录缓存，
+     确保扫描能看到其他客户端刚保存到网盘的文件。
    - 列目录失败 / 不完整 → 加入 `failed_dirs`，跳过该子树。
    - 成功 → 加入 `ok_dirs`。
 4. 文件过滤：扩展名、大小、忽略规则、隐藏文件、符号链接（默认不跟随）。
@@ -2261,7 +2263,9 @@ class MediaEndpoint(Protocol):
     endpoint_id: str
 
     async def capabilities(self, refresh: bool = False) -> EndpointCapabilities: ...
-    async def list_dir(self, path: str, page: int = 1, page_size: int = 200) -> DirPage: ...
+    async def list_dir(
+        self, path: str, page: int = 1, page_size: int = 200, *, refresh: bool = False
+    ) -> DirPage: ...
     async def stat(self, path: str) -> FileInfo | None: ...
     async def read_bytes(self, path: str, limit: int) -> bytes: ...
     async def mkdir(self, path: str) -> None: ...

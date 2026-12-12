@@ -63,6 +63,10 @@ async def test_refresh_item_uses_token_header_and_item_route() -> None:
         await client.aclose()
 
     assert route.called
+    assert (
+        route.calls[0].request.headers["Authorization"]
+        == f'MediaBrowser Token="{API_KEY}"'
+    )
     assert route.calls[0].request.headers["X-Emby-Token"] == API_KEY
 
 
@@ -78,6 +82,10 @@ async def test_refresh_library_uses_library_route() -> None:
         await client.aclose()
 
     assert route.called
+    assert (
+        route.calls[0].request.headers["Authorization"]
+        == f'MediaBrowser Token="{API_KEY}"'
+    )
     assert route.calls[0].request.headers["X-Emby-Token"] == API_KEY
 
 

@@ -302,7 +302,14 @@ class OpenListEndpoint:
 
     # ------------------------------------------------------------------- read
 
-    async def list_dir(self, path: str, page: int = 1, page_size: int = 200) -> DirPage:
+    async def list_dir(
+        self,
+        path: str,
+        page: int = 1,
+        page_size: int = 200,
+        *,
+        refresh: bool = False,
+    ) -> DirPage:
         if page < 1:
             raise ValueError("page must be >= 1")
         if not 1 <= page_size <= 1000:
@@ -316,7 +323,7 @@ class OpenListEndpoint:
                 "password": "",
                 "page": page,
                 "per_page": page_size,
-                "refresh": False,
+                "refresh": refresh,
             },
         )
         if payload.get("code") != 200:
@@ -598,6 +605,13 @@ class OpenListEndpoint:
 
         moved_path = join_logical_path(target_dir, source_name)
         if target_name != source_name:
+            if self.verify_writes:
+                # OpenList lists a just-moved object as temp until the
+                # destination listing refreshes; renaming immediately can
+                # fail with "failed to get src object: object not found"
+                # although the move itself succeeded (Quark consistency
+                # window). Wait until the moved file is listable.
+                await self._wait_visible(moved_path)
             rename_payload = await self._request_json(
                 "POST",
                 "/api/fs/rename",

@@ -69,13 +69,42 @@ async def test_scan_paginates(endpoint: LocalEndpoint) -> None:
     assert "/Show/Season 01/S01E01.mkv" in result.files
 
 
+async def test_scan_refreshes_directory_listings(endpoint: LocalEndpoint) -> None:
+    original = endpoint.list_dir
+    flags: list[bool] = []
+
+    async def recording(
+        path: str,
+        page: int = 1,
+        page_size: int = 200,
+        *,
+        refresh: bool = False,
+    ) -> Any:
+        flags.append(refresh)
+        return await original(path, page=page, page_size=page_size, refresh=refresh)
+
+    endpoint.list_dir = recording  # type: ignore[method-assign]
+    scanner = Scanner(endpoint, ScanOptions(min_size_mb=0))
+
+    result = await scanner.scan("/Show")
+
+    assert flags and all(flags)
+    assert "/Show/01.mkv" in result.videos
+
+
 async def test_failed_directory_is_marked(endpoint: LocalEndpoint) -> None:
     original = endpoint.list_dir
 
-    async def flaky(path: str, page: int = 1, page_size: int = 200) -> Any:
+    async def flaky(
+        path: str,
+        page: int = 1,
+        page_size: int = 200,
+        *,
+        refresh: bool = False,
+    ) -> Any:
         if path == "/Show/Season 01":
             raise OSError("listing failed")
-        return await original(path, page=page, page_size=page_size)
+        return await original(path, page=page, page_size=page_size, refresh=refresh)
 
     endpoint.list_dir = flaky  # type: ignore[method-assign]
     scanner = Scanner(endpoint, ScanOptions(min_size_mb=0))

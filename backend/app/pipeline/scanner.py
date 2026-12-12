@@ -104,7 +104,16 @@ class Scanner:
         page = 1
         while True:
             try:
-                result = await self.adapter.list_dir(path, page=page, page_size=self.page_size)
+                # OpenList serves ``fs/list`` from its directory cache unless
+                # refreshed; files saved to the drive by other clients would
+                # stay invisible. Refresh once per directory and let later
+                # pages reuse the listing OpenList just cached.
+                result = await self.adapter.list_dir(
+                    path,
+                    page=page,
+                    page_size=self.page_size,
+                    refresh=page == 1,
+                )
             except OSError:
                 return None
             entries.extend(result.entries)

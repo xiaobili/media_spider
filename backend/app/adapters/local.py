@@ -87,7 +87,17 @@ class LocalEndpoint:
             total=total,
         )
 
-    async def list_dir(self, path: str, page: int = 1, page_size: int = 200) -> DirPage:
+    async def list_dir(
+        self,
+        path: str,
+        page: int = 1,
+        page_size: int = 200,
+        *,
+        refresh: bool = False,
+    ) -> DirPage:
+        # Local filesystem reads are always fresh; ``refresh`` exists for
+        # remote endpoints with a directory cache.
+        del refresh
         return await asyncio.to_thread(self._list_dir_sync, path, page, page_size)
 
     def _stat_sync(self, path: str) -> FileInfo | None:

@@ -38,6 +38,10 @@ def test_emby_test_reports_success(
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True
     assert route.called
+    assert (
+        route.calls[0].request.headers["Authorization"]
+        == 'MediaBrowser Token="abcd1234"'
+    )
     assert route.calls[0].request.headers["X-Emby-Token"] == "abcd1234"
 
 

@@ -112,6 +112,29 @@ async def test_list_dir_paginates_and_parses_entries() -> None:
 
 
 @respx.mock
+async def test_list_dir_forwards_refresh_flag() -> None:
+    """Listing must be able to bypass OpenList's directory cache.
+
+    Files saved to the drive by other clients stay invisible to ``fs/list``
+    until a request asks OpenList to refresh its cache; scans need that.
+    """
+    route = respx.post("http://openlist/api/fs/list").mock(
+        return_value=response(data={"content": [], "total": 0})
+    )
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client)
+    try:
+        await adapter.list_dir("/Show")
+        await adapter.list_dir("/Show", refresh=True)
+    finally:
+        await client.aclose()
+
+    bodies = [request_json(call.request) for call in route.calls]
+    assert bodies[0]["refresh"] is False
+    assert bodies[1]["refresh"] is True
+
+
+@respx.mock
 async def test_stat_returns_none_for_missing() -> None:
     responses = [
         response(data={"name": "a.mkv", "is_dir": False, "size": 12}),
@@ -228,6 +251,62 @@ async def test_move_with_rename_uses_move_then_rename() -> None:
     rename_body = request_json(rename_route.calls[0].request)
     assert rename_body["path"] == "/Show/Season 01/e01.mkv"
     assert rename_body["name"] == "Show - S01E01.mkv"
+
+
+@respx.mock
+async def test_move_waits_for_moved_file_before_rename() -> None:
+    """A rename straight after a move can hit OpenList's temp mask.
+
+    OpenList caches a just-moved object as temp until its destination listing
+    refreshes; a rename that resolves the source through that cache fails with
+    ``failed to get src object: object not found`` even though the move
+    succeeded. The adapter must wait for the moved file to be listable first.
+    """
+    state = {"lists": 0, "renamed": False}
+
+    def list_handler(request: httpx.Request) -> httpx.Response:
+        if request_json(request)["path"] == "/Show":
+            return response(
+                data={"content": [{"name": "Season 01", "is_dir": True}], "total": 1}
+            )
+        state["lists"] += 1
+        names: list[str] = []
+        if state["lists"] >= 2:
+            names = ["e01.mkv"]
+        if state["renamed"]:
+            names = ["e01.mkv", "Show - S01E01.mkv"]
+        content = [{"name": name} for name in names]
+        return response(data={"content": content, "total": len(content)})
+
+    def get_handler(request: httpx.Request) -> httpx.Response:
+        path = request_json(request)["path"]
+        if path == "/Show/Season 01/e01.mkv" and state["lists"] >= 2:
+            return response(data={"name": "e01.mkv", "size": 5})
+        if path == "/Show/Season 01/Show - S01E01.mkv" and state["renamed"]:
+            return response(data={"name": "Show - S01E01.mkv", "size": 5})
+        return response(code=500, message="failed to get src object: object not found")
+
+    def rename_handler(_: httpx.Request) -> httpx.Response:
+        if state["lists"] < 2:
+            return response(
+                code=500, message="failed to get src object: object not found"
+            )
+        state["renamed"] = True
+        return response()
+
+    respx.post("http://openlist/api/fs/list").mock(side_effect=list_handler)
+    respx.post("http://openlist/api/fs/get").mock(side_effect=get_handler)
+    respx.post("http://openlist/api/fs/move").mock(return_value=response())
+    respx.post("http://openlist/api/fs/rename").mock(side_effect=rename_handler)
+
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client, verify_writes=True, consistency_timeout=1.0)
+    try:
+        await adapter.move("/Show/e01.mkv", "/Show/Season 01/Show - S01E01.mkv")
+    finally:
+        await client.aclose()
+
+    assert state["renamed"] is True
 
 
 @respx.mock
