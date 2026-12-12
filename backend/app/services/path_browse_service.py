@@ -220,7 +220,12 @@ def _mkdir_host_sync(path: str) -> str:
     candidate = Path(path)
     if not candidate.is_absolute():
         raise AppError("路径必须是绝对路径", code=ErrorCode.VALIDATION_ERROR)
-    target = candidate.resolve()
+    try:
+        target = candidate.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise AppError(
+            f"无法解析路径：{exc}", code=ErrorCode.VALIDATION_ERROR
+        ) from exc
     if target.parent == target:
         return str(target)
     if not target.parent.is_dir():

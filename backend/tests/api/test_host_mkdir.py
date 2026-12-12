@@ -99,6 +99,33 @@ def test_mkdir_host_returns_resolved_path_for_symlinked_parent(
     assert (real / "child").is_dir()
 
 
+def test_mkdir_host_rejects_symlink_loop(
+    client: TestClient, auth_headers: dict[str, str], media_root: Path
+) -> None:
+    loop = media_root / "loop"
+    loop.symlink_to(loop)
+
+    response = client.post(
+        "/api/host/mkdir", json={"path": str(loop / "child")}, headers=auth_headers
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+def test_mkdir_host_rejects_nul_byte(
+    client: TestClient, auth_headers: dict[str, str], media_root: Path
+) -> None:
+    response = client.post(
+        "/api/host/mkdir",
+        json={"path": str(media_root / "bad\x00name")},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
 def test_mkdir_host_requires_csrf(
     client: TestClient, media_root: Path
 ) -> None:
