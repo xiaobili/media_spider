@@ -171,6 +171,16 @@ class PathBrowseDTO(BaseModel):
     total: int
 
 
+class HostMkdirDTO(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1)
+
+
+class HostMkdirResultDTO(BaseModel):
+    path: str
+
+
 class EndpointBrowseDTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

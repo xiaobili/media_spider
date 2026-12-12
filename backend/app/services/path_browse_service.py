@@ -214,3 +214,31 @@ def _browse_host_sync(path: str, page: int, page_size: int) -> PathPage:
 
 async def browse_host(path: str, page: int, page_size: int) -> PathPage:
     return await asyncio.to_thread(_browse_host_sync, path, page, page_size)
+
+
+def _mkdir_host_sync(path: str) -> str:
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        raise AppError("路径必须是绝对路径", code=ErrorCode.VALIDATION_ERROR)
+    target = candidate.resolve()
+    if target.parent == target:
+        return str(target)
+    if not target.parent.is_dir():
+        raise AppError(
+            f"父目录不存在：{target.parent}", code=ErrorCode.VALIDATION_ERROR
+        )
+    try:
+        target.mkdir(exist_ok=True)
+    except FileExistsError as exc:
+        raise AppError(
+            f"同名文件已存在：{target}", code=ErrorCode.VALIDATION_ERROR
+        ) from exc
+    except OSError as exc:
+        raise AppError(
+            f"无法创建目录：{exc}", code=ErrorCode.VALIDATION_ERROR
+        ) from exc
+    return str(target)
+
+
+async def mkdir_host(path: str) -> str:
+    return await asyncio.to_thread(_mkdir_host_sync, path)

@@ -1215,6 +1215,34 @@
         "title": "HealthDTO",
         "type": "object"
       },
+      "HostMkdirDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "HostMkdirDTO",
+        "type": "object"
+      },
+      "HostMkdirResultDTO": {
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "HostMkdirResultDTO",
+        "type": "object"
+      },
       "ItemDetailDTO": {
         "properties": {
           "candidates": {
@@ -4733,6 +4761,48 @@
           }
         },
         "summary": "Browse Host Directories",
+        "tags": [
+          "host"
+        ]
+      }
+    },
+    "/api/host/mkdir": {
+      "post": {
+        "description": "Create one directory on the server host for local mount points.",
+        "operationId": "mkdir_host_directory_api_host_mkdir_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostMkdirDTO"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostMkdirResultDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mkdir Host Directory",
         "tags": [
           "host"
         ]

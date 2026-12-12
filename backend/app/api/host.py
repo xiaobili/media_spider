@@ -2,8 +2,13 @@
 
 from fastapi import APIRouter, Depends, Query
 
-from app.api.deps import AuthContext, require_user
-from app.api.schemas import PathBrowseDTO, PathEntryDTO
+from app.api.deps import AuthContext, require_csrf, require_user
+from app.api.schemas import (
+    HostMkdirDTO,
+    HostMkdirResultDTO,
+    PathBrowseDTO,
+    PathEntryDTO,
+)
 from app.services import path_browse_service
 
 router = APIRouter(prefix="/api/host", tags=["host"])
@@ -25,3 +30,13 @@ async def browse_host_directories(
         page_size=result.page_size,
         total=result.total,
     )
+
+
+@router.post("/mkdir", response_model=HostMkdirResultDTO)
+async def mkdir_host_directory(
+    payload: HostMkdirDTO,
+    context: AuthContext = Depends(require_csrf),
+) -> HostMkdirResultDTO:
+    """Create one directory on the server host for local mount points."""
+    path = await path_browse_service.mkdir_host(payload.path)
+    return HostMkdirResultDTO(path=path)
