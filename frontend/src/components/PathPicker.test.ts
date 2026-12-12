@@ -29,6 +29,17 @@ function mountPicker(modelValue = '/Movies') {
   })
 }
 
+function mountHostPicker(modelValue = '/mnt') {
+  return mount(PathPicker, {
+    props: {
+      modelValue,
+      source: { kind: 'host' } as const,
+      ariaLabel: '本地挂载路径',
+    },
+    global: { stubs: { Teleport: true } },
+  })
+}
+
 describe('PathPicker', () => {
   beforeEach(() => {
     apiRequestMock.mockReset()
@@ -81,5 +92,67 @@ describe('PathPicker', () => {
     })
 
     expect(wrapper.get('button[aria-label="媒体库根路径"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('offers folder creation only for host paths', async () => {
+    apiRequestMock.mockResolvedValueOnce(page('/Movies', []))
+
+    const endpoint = mountPicker()
+    await endpoint.get('button[aria-label="媒体库根路径"]').trigger('click')
+    await flushPromises()
+    expect(endpoint.text()).not.toContain('新建文件夹')
+
+    apiRequestMock.mockResolvedValueOnce(page('/mnt', []))
+    const host = mountHostPicker()
+    await host.get('button[aria-label="本地挂载路径"]').trigger('click')
+    await flushPromises()
+    expect(host.text()).toContain('新建文件夹')
+  })
+
+  it('creates a folder and enters it', async () => {
+    apiRequestMock
+      .mockResolvedValueOnce(page('/mnt', [{ name: 'Movies', path: '/mnt/Movies' }]))
+      .mockResolvedValueOnce({ path: '/mnt/media' })
+      .mockResolvedValueOnce(page('/mnt/media', []))
+
+    const wrapper = mountHostPicker()
+    await wrapper.get('button[aria-label="本地挂载路径"]').trigger('click')
+    await flushPromises()
+
+    await wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('新建文件夹'))!
+      .trigger('click')
+    await wrapper.get('input[aria-label="新文件夹名称"]').setValue('media')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(apiRequestMock).toHaveBeenCalledWith('/api/host/mkdir', {
+      method: 'POST',
+      body: { path: '/mnt/media' },
+    })
+    expect(apiRequestMock).toHaveBeenLastCalledWith('/api/host/browse', {
+      query: { path: '/mnt/media', page: 1, page_size: 200 },
+    })
+    expect(wrapper.text()).toContain('/mnt/media')
+  })
+
+  it('rejects names with a path separator without calling the API', async () => {
+    apiRequestMock.mockResolvedValueOnce(page('/mnt', []))
+
+    const wrapper = mountHostPicker()
+    await wrapper.get('button[aria-label="本地挂载路径"]').trigger('click')
+    await flushPromises()
+
+    await wrapper
+      .findAll('button')
+      .find((item) => item.text().includes('新建文件夹'))!
+      .trigger('click')
+    await wrapper.get('input[aria-label="新文件夹名称"]').setValue('bad/name')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(apiRequestMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('名称不能包含')
   })
 })

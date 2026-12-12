@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, watch } from 'vue'
 
 import type { PathBrowseDTO, PathEntryDTO } from '@/api/types'
 import Icon from '@/components/Icon.vue'
-import { browsePath, type PathPickerSource } from '@/lib/pathPicker'
+import {
+  browsePath,
+  createHostDirectory,
+  type PathPickerSource,
+} from '@/lib/pathPicker'
 
 const props = withDefaults(
   defineProps<{
@@ -27,9 +31,17 @@ const current = shallowRef('/')
 const listing = shallowRef<PathBrowseDTO | null>(null)
 const loading = shallowRef(false)
 const error = shallowRef<string | null>(null)
+const creatingFolder = shallowRef(false)
+const creatingBusy = shallowRef(false)
+const newFolderName = shallowRef('')
+const createError = shallowRef<string | null>(null)
+const nameInput = shallowRef<HTMLInputElement | null>(null)
 let requestToken = 0
 
 const canOpen = computed(() => !props.disabled && props.source !== null)
+const canCreateFolder = computed(
+  () => !props.disabled && props.source?.kind === 'host',
+)
 const displayValue = computed(() => props.modelValue?.trim() ?? '')
 const sourceKey = computed(() => {
   const source = props.source
@@ -84,26 +96,31 @@ async function load(path: string, page = 1): Promise<void> {
 
 function openPicker(): void {
   if (!canOpen.value) return
+  cancelCreate()
   open.value = true
   void load(displayValue.value || '/', 1)
 }
 
 function close(): void {
+  cancelCreate()
   open.value = false
   listing.value = null
   error.value = null
 }
 
 function enter(entry: PathEntryDTO): void {
+  cancelCreate()
   void load(entry.path, 1)
 }
 
 function up(): void {
+  cancelCreate()
   const parent = parentPath.value
   if (parent !== null) void load(parent, 1)
 }
 
 function goToPage(page: number): void {
+  cancelCreate()
   void load(current.value, page)
 }
 
@@ -112,7 +129,56 @@ function confirmSelection(): void {
   close()
 }
 
+function startCreate(): void {
+  if (!canCreateFolder.value) return
+  creatingFolder.value = true
+  creatingBusy.value = false
+  newFolderName.value = ''
+  createError.value = null
+  void nextTick(() => nameInput.value?.focus())
+}
+
+function cancelCreate(): void {
+  creatingFolder.value = false
+  creatingBusy.value = false
+  newFolderName.value = ''
+  createError.value = null
+}
+
+function validateFolderName(name: string): string | null {
+  if (!name) return '请输入文件夹名称'
+  if (name === '.' || name === '..') return '名称不能是 . 或 ..'
+  if (name.includes('/') || name.includes('\\') || name.includes('\x00')) {
+    return '名称不能包含 /、\\ 或空字符'
+  }
+  return null
+}
+
+async function submitCreate(): Promise<void> {
+  if (creatingBusy.value) return
+  const name = newFolderName.value.trim()
+  const message = validateFolderName(name)
+  if (message) {
+    createError.value = message
+    return
+  }
+  const target = current.value === '/' ? `/${name}` : `${current.value}/${name}`
+  creatingBusy.value = true
+  createError.value = null
+  try {
+    const created = await createHostDirectory(target)
+    creatingFolder.value = false
+    newFolderName.value = ''
+    await load(created.path, 1)
+  } catch (cause) {
+    createError.value = cause instanceof Error ? cause.message : '创建文件夹失败'
+  } finally {
+    creatingBusy.value = false
+  }
+}
+
 watch(sourceKey, () => {
+  cancelCreate()
   if (open.value) void load(displayValue.value || current.value || '/', 1)
 })
 </script>
@@ -180,7 +246,48 @@ watch(sourceKey, () => {
           >
             {{ current }}
           </span>
+          <button
+            v-if="canCreateFolder"
+            class="btn btn-ghost btn-sm shrink-0"
+            type="button"
+            :disabled="loading || creatingFolder"
+            @click="startCreate"
+          >
+            <Icon name="plus" :size="14" />
+            新建文件夹
+          </button>
         </div>
+
+        <form
+          v-if="creatingFolder"
+          class="flex flex-wrap items-center gap-2 px-5 pb-3"
+          @submit.prevent="submitCreate"
+        >
+          <input
+            ref="nameInput"
+            v-model="newFolderName"
+            class="input input-bordered input-sm min-w-0 flex-1"
+            aria-label="新文件夹名称"
+            placeholder="新文件夹名称"
+            autocomplete="off"
+            @keydown.esc.prevent="cancelCreate"
+          />
+          <button class="btn btn-primary btn-sm" type="submit" :disabled="creatingBusy">
+            <span v-if="creatingBusy" class="loading loading-spinner loading-xs"></span>
+            创建
+          </button>
+          <button
+            class="btn btn-ghost btn-sm"
+            type="button"
+            :disabled="creatingBusy"
+            @click="cancelCreate"
+          >
+            取消
+          </button>
+          <p v-if="createError" class="w-full text-xs text-error" role="alert">
+            {{ createError }}
+          </p>
+        </form>
 
         <div class="mx-5 min-h-[220px] flex-1 overflow-auto rounded-xl border border-white/8 bg-base-300">
           <p v-if="loading" class="px-4 py-5 text-xs text-base-content/50">正在读取目录…</p>
