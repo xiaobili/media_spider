@@ -12,6 +12,7 @@ import LogView from '@/components/LogView.vue'
 import RunStats from '@/components/RunStats.vue'
 import StageStepper from '@/components/StageStepper.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { useRunEvents } from '@/composables/useRunEvents'
 import { formatDateTime } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
@@ -20,6 +21,7 @@ const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 const queryClient = useQueryClient()
+const { planChangeset } = useChangesetPlan()
 
 const activeRunId = shallowRef<string | null>(
   typeof route.query.run === 'string' ? route.query.run : null,
@@ -122,22 +124,14 @@ async function retry(): Promise<void> {
 
 async function plan(): Promise<void> {
   if (!displayRun.value) return
-  try {
-    const changeset = await apiRequest<{ id: string }>('/api/changesets', {
-      method: 'POST',
-      body: { library_id: displayRun.value.library_id },
-    })
-    ui.pushToast('变更单已生成', 'success')
-    await router.push({
-      name: 'review',
-      params: {
-        libraryId: displayRun.value.library_id,
-        changesetId: changeset.id,
-      },
-    })
-  } catch (error) {
-    ui.pushToast(error instanceof Error ? error.message : '生成变更单失败', 'danger')
-  }
+  const libraryId = displayRun.value.library_id
+  const changeset = await planChangeset(libraryId)
+  if (!changeset) return
+  ui.pushToast('变更单已生成', 'success')
+  await router.push({
+    name: 'review',
+    params: { libraryId, changesetId: changeset.id },
+  })
 }
 
 function openLibrary(): void {

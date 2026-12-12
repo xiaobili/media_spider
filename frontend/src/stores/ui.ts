@@ -28,6 +28,7 @@ export interface ProgressModalState {
   steps: string[]
   progress: number
   text: string
+  indeterminate: boolean
 }
 
 export type ModalState = ConfirmModalState | ProgressModalState
@@ -87,7 +88,11 @@ export const useUiStore = defineStore('ui', () => {
     }
   }
 
-  function openProgress(title: string, steps: string[]): void {
+  function openProgress(
+    title: string,
+    steps: string[],
+    options: { indeterminate?: boolean } = {},
+  ): void {
     menu.value = null
     modal.value = {
       kind: 'progress',
@@ -95,6 +100,7 @@ export const useUiStore = defineStore('ui', () => {
       steps,
       progress: 0,
       text: steps[0] ?? '',
+      indeterminate: options.indeterminate ?? false,
     }
   }
 

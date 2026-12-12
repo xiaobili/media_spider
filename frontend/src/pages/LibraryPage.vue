@@ -20,6 +20,7 @@ import LibraryHistory from '@/components/LibraryHistory.vue'
 import LibraryToolbar from '@/components/LibraryToolbar.vue'
 import PosterGrid from '@/components/PosterGrid.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
+import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { useDebounce } from '@/composables/useDebounce'
 import {
   filterItems,
@@ -32,6 +33,7 @@ const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 const queryClient = useQueryClient()
+const { planChangeset } = useChangesetPlan()
 
 const libraryId = computed(() => String(route.params.libraryId ?? ''))
 const libraryQuery = useLibraryQuery(libraryId)
@@ -182,20 +184,14 @@ function deleteLibrary(): void {
 
 async function planItems(itemIds: string[]): Promise<void> {
   if (!itemIds.length) return
-  try {
-    const changeset = await apiRequest<{ id: string }>('/api/changesets', {
-      method: 'POST',
-      body: { library_id: libraryId.value, item_ids: itemIds },
-    })
-    await queryClient.invalidateQueries({ queryKey: ['changesets'] })
-    ui.pushToast('变更单已生成', 'success')
-    await router.push({
-      name: 'review',
-      params: { libraryId: libraryId.value, changesetId: changeset.id },
-    })
-  } catch (error) {
-    ui.pushToast(error instanceof Error ? error.message : '生成变更单失败', 'danger')
-  }
+  const changeset = await planChangeset(libraryId.value, itemIds)
+  if (!changeset) return
+  await queryClient.invalidateQueries({ queryKey: ['changesets'] })
+  ui.pushToast('变更单已生成', 'success')
+  await router.push({
+    name: 'review',
+    params: { libraryId: libraryId.value, changesetId: changeset.id },
+  })
 }
 
 async function scanItem(item: ItemSummaryDTO): Promise<void> {

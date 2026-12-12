@@ -511,7 +511,9 @@ async def match_item(
     secret = getattr(request.app.state, "secret_key", None)
     if not secret:
         raise AppError(code=ErrorCode.SECRET_KEY_MISSING)
-    providers = await build_providers(db, SecretCipher(secret))
+    providers = await build_providers(
+        request.app.state.database, SecretCipher(secret)
+    )
     try:
         await Scraper(db, providers).manual_match(
             item, library, payload.provider, payload.provider_id

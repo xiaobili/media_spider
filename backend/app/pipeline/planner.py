@@ -1215,6 +1215,20 @@ class Planner:
                 content = op.payload.get("content")
                 if not isinstance(content, str):
                     return replace(op, status="failed", error="write_text 缺少 content")
+                if op.role == "strm":
+                    # Resolver tokens are re-encrypted on every plan and direct
+                    # URLs are resolved at apply time, so STRM content can never
+                    # be compared reliably. An existing STRM is authoritative:
+                    # never queue it for rewriting.
+                    try:
+                        target_info = await adapter.stat(adapter_path)
+                    except (OSError, AppError) as exc:
+                        return replace(
+                            op, status="failed", error=_unavailable_error(exc)
+                        )
+                    if target_info is not None:
+                        return replace(op, status="skipped", error=None)
+                    return op
                 if op.payload.get("url_strategy") == "direct":
                     # The provider URL is resolved at apply time, so the planned
                     # placeholder never matches the file on disk. Inspecting it

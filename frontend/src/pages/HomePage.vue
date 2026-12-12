@@ -14,11 +14,13 @@ import EmptyState from '@/components/EmptyState.vue'
 import Icon from '@/components/Icon.vue'
 import LibraryCard from '@/components/LibraryCard.vue'
 import PosterRow from '@/components/PosterRow.vue'
+import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()
 const router = useRouter()
 const queryClient = useQueryClient()
+const { planChangeset } = useChangesetPlan()
 const librariesQuery = useLibrariesQuery()
 const libraries = computed(() => librariesQuery.data.value?.items ?? [])
 
@@ -75,19 +77,13 @@ async function startItemAction(
 }
 
 async function planItem(item: ItemSummaryDTO): Promise<void> {
-  try {
-    const changeset = await apiRequest<{ id: string }>('/api/changesets', {
-      method: 'POST',
-      body: { library_id: item.library_id, item_ids: [item.id] },
-    })
-    ui.pushToast('变更单已生成', 'success')
-    await router.push({
-      name: 'review',
-      params: { libraryId: item.library_id, changesetId: changeset.id },
-    })
-  } catch (error) {
-    ui.pushToast(error instanceof Error ? error.message : '生成变更单失败', 'danger')
-  }
+  const changeset = await planChangeset(item.library_id, [item.id])
+  if (!changeset) return
+  ui.pushToast('变更单已生成', 'success')
+  await router.push({
+    name: 'review',
+    params: { libraryId: item.library_id, changesetId: changeset.id },
+  })
 }
 
 async function ignoreItem(item: ItemSummaryDTO): Promise<void> {

@@ -657,6 +657,96 @@ async def test_direct_strm_resolves_playback_url_at_apply(
     assert operations[0].status == "applied"
 
 
+async def test_existing_strm_is_not_overwritten(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    existing = media / "Movies" / "A (2020)" / "A (2020).strm"
+    write(existing, b"https://old.example/play\n")
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        source = target_context(library.endpoint_id, library.root_path)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "strm",
+                "target_path": "/A (2020)/A (2020).strm",
+                "payload": {
+                    "source": source,
+                    "target": source,
+                    "content": "https://new.example/play\n",
+                    "url_strategy": "resolver",
+                    "reason": "生成 STRM",
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    assert existing.read_text(encoding="utf-8") == "https://old.example/play\n"
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    assert operations[0].status == "applied"
+
+
+async def test_existing_direct_strm_skips_url_resolution(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    existing = media / "Movies" / "A (2020)" / "A (2020).strm"
+    write(existing, b"http://old.example/d/A.mkv\n")
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        source = target_context(library.endpoint_id, library.root_path)
+        endpoint_id = library.endpoint_id
+
+    async def fake_resolve(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("existing STRM must not resolve a playback URL")
+
+    monkeypatch.setattr(
+        "app.pipeline.executor.playback_service.resolve_playback_url", fake_resolve
+    )
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "strm",
+                "target_path": "/A (2020)/A (2020).strm",
+                "payload": {
+                    "source": source,
+                    "target": source,
+                    "content": "/api/stream/ep_placeholder/old",
+                    "url_strategy": "direct",
+                    "playback_endpoint_id": endpoint_id,
+                    "playback_path": "/Movies/A (2020)/A (2020).mkv",
+                    "reason": "生成 STRM",
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    await executor.apply(changeset_id)
+
+    assert existing.read_text(encoding="utf-8") == "http://old.example/d/A.mkv\n"
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    assert operations[0].status == "applied"
+
+
 class ParentAwareEndpoint(LocalEndpoint):
     """Local adapter that behaves like OpenList: mkdir is slow and non-recursive."""
 

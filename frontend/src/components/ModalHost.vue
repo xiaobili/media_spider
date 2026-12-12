@@ -49,6 +49,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
             :steps="ui.modal.steps"
             :progress="ui.modal.progress"
             :text="ui.modal.text"
+            :indeterminate="ui.modal.indeterminate"
           />
         </div>
       </div>

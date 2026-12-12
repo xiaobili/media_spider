@@ -695,12 +695,20 @@ class ChangesetExecutor:
         if operation.kind == OpKind.WRITE_TEXT.value:
             if not capabilities.write_text:
                 raise ExecutionError("端点不支持 write_text")
+            existing = await adapter.stat(target)
+            if existing is not None and operation.role == "strm":
+                # An existing STRM is authoritative (see Planner.preflight).
+                # Skip before resolving a direct URL so no provider request is
+                # made for a file that will not be written.
+                return ApplyResult(
+                    inverse={"kind": "none"},
+                    payload_updates=self._written_target_state(existing),
+                )
             content = payload.get("content")
             if not isinstance(content, str):
                 raise ExecutionError("write_text 缺少 content")
             if payload.get("url_strategy") == "direct":
                 content = await self._direct_strm_content(payload)
-            existing = await adapter.stat(target)
             if existing is not None:
                 current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
                 if current == content.encode("utf-8"):

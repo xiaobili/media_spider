@@ -397,6 +397,10 @@ class Scraper:
         scored: list[_Scored],
         selected: _Scored | None,
     ) -> ScrapeOutcome:
+        # Provider calls (season detail) happen before the first write. SQLite
+        # allows a single writer, so holding a write transaction across HTTP
+        # requests blocks unrelated commits until their busy_timeout expires.
+        await self._distribute_episodes(item, provider, metadata, media_type)
         await self._persist_candidates(item, scored, selected)
         item.match_provider = metadata.provider
         item.match_id = metadata.provider_id
@@ -409,7 +413,6 @@ class Scraper:
             if confidence >= 0
             else ItemStatus.NEEDS_REVIEW.value
         )
-        await self._distribute_episodes(item, provider, metadata, media_type)
         return ScrapeOutcome(
             status=ItemStatus.MATCHED,
             confidence=confidence,

@@ -3,10 +3,10 @@
 import json
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import SecretCipher
 from app.db.models import ProviderConfig
+from app.db.session import Database
 from app.providers.bangumi import BangumiProvider
 from app.providers.base import PROVIDER_LIMITS, ScrapeProvider
 from app.providers.cache import ProviderCache
@@ -15,16 +15,19 @@ from app.providers.tmdb import TMDBProvider
 
 
 async def build_providers(
-    db: AsyncSession,
+    database: Database,
     cipher: SecretCipher,
     *,
     force_refresh: bool = False,
 ) -> dict[str, ScrapeProvider]:
     providers: dict[str, ScrapeProvider] = {}
-    rows = (
-        await db.scalars(select(ProviderConfig).where(ProviderConfig.enabled.is_(True)))
-    ).all()
-    cache = ProviderCache(db, force_refresh=force_refresh)
+    async with database.session_factory() as db:
+        rows = (
+            await db.scalars(
+                select(ProviderConfig).where(ProviderConfig.enabled.is_(True))
+            )
+        ).all()
+    cache = ProviderCache(database, force_refresh=force_refresh)
 
     for row in rows:
         credentials: dict[str, str] = {}

@@ -17,6 +17,7 @@ import PosterArt from '@/components/PosterArt.vue'
 import ReviewBar from '@/components/ReviewBar.vue'
 import ReviewList from '@/components/ReviewList.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { groupOperations } from '@/lib/changeset'
 import { itemTitle, kindLabel } from '@/lib/item'
 import { useUiStore } from '@/stores/ui'
@@ -25,6 +26,7 @@ const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 const queryClient = useQueryClient()
+const { planChangeset } = useChangesetPlan()
 
 const libraryId = computed(() => String(route.params.libraryId ?? ''))
 const routeChangesetId = computed(() =>
@@ -260,20 +262,15 @@ async function undoSelected(): Promise<void> {
 }
 
 async function generateChangeset(): Promise<void> {
-  try {
-    const created = await apiRequest<{ id: string }>('/api/changesets', {
-      method: 'POST',
-      body: { library_id: libraryId.value },
-    })
-    await queryClient.invalidateQueries({ queryKey: ['changesets'] })
-    ui.pushToast('变更单已生成', 'success')
-    await router.push({
-      name: 'review',
-      params: { libraryId: libraryId.value, changesetId: created.id },
-    })
-  } catch (error) {
-    ui.pushToast(error instanceof Error ? error.message : '生成变更单失败', 'danger')
-  }
+  const library = libraryId.value
+  const changeset = await planChangeset(library)
+  if (!changeset) return
+  await queryClient.invalidateQueries({ queryKey: ['changesets'] })
+  ui.pushToast('变更单已生成', 'success')
+  await router.push({
+    name: 'review',
+    params: { libraryId: library, changesetId: changeset.id },
+  })
 }
 
 function back(): void {

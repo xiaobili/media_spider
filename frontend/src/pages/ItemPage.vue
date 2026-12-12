@@ -27,6 +27,7 @@ import PosterArt from '@/components/PosterArt.vue'
 import PreviewPanel from '@/components/PreviewPanel.vue'
 import RenameModal from '@/components/RenameModal.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { artColors } from '@/lib/art'
 import { waitForChangeset } from '@/lib/changesetPoll'
 import {
@@ -41,6 +42,7 @@ const route = useRoute()
 const router = useRouter()
 const ui = useUiStore()
 const queryClient = useQueryClient()
+const { planChangeset } = useChangesetPlan()
 
 const itemId = computed(() => String(route.params.itemId ?? ''))
 const itemQuery = useItemQuery(itemId)
@@ -181,25 +183,17 @@ async function startRun(action: 'scan' | 'rescrape'): Promise<void> {
 
 async function plan(): Promise<void> {
   if (!item.value) return
-  try {
-    const changeset = await apiRequest<{ id: string }>('/api/changesets', {
-      method: 'POST',
-      body: {
-        library_id: item.value.library_id,
-        item_ids: [topId.value],
-      },
-    })
-    ui.pushToast('变更单已生成', 'success')
-    await router.push({
-      name: 'review',
-      params: {
-        libraryId: item.value.library_id,
-        changesetId: changeset.id,
-      },
-    })
-  } catch (error) {
-    ui.pushToast(error instanceof Error ? error.message : '生成变更单失败', 'danger')
-  }
+  const libraryId = item.value.library_id
+  const changeset = await planChangeset(libraryId, [topId.value])
+  if (!changeset) return
+  ui.pushToast('变更单已生成', 'success')
+  await router.push({
+    name: 'review',
+    params: {
+      libraryId,
+      changesetId: changeset.id,
+    },
+  })
 }
 
 async function chooseCandidate(candidate: CandidateDTO): Promise<void> {

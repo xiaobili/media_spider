@@ -351,7 +351,7 @@ class Runner:
             return {}
         try:
             return await build_providers(
-                db, SecretCipher(self.secret), force_refresh=force_refresh
+                self.database, SecretCipher(self.secret), force_refresh=force_refresh
             )
         except Exception:
             logger.exception("failed to build providers", extra={"event": "provider.build"})

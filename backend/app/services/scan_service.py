@@ -38,6 +38,12 @@ _STRUCTURAL_KINDS = frozenset(
     {ItemKind.TV.value, ItemKind.SEASON.value, ItemKind.EPISODE.value}
 )
 
+# SQLite allows one writer. Committing every N rows keeps a scan of a large
+# library from holding the write lock for seconds while other writers (for
+# example a changeset apply) wait on busy_timeout and fail with
+# "database is locked".
+_COMMIT_BATCH_SIZE = 200
+
 
 @dataclass(slots=True)
 class ScanStats:
@@ -207,6 +213,10 @@ class ScanService:
     def _within(path: str, root: str) -> bool:
         return path == root or path.startswith(root.rstrip("/") + "/")
 
+    async def _commit_if_due(self, index: int) -> None:
+        if index % _COMMIT_BATCH_SIZE == 0:
+            await self.db.commit()
+
     async def _apply(
         self,
         library: Library,
@@ -261,7 +271,8 @@ class ScanService:
 
         processed = 0
 
-        for scanned_file in [*diff.new, *diff.changed]:
+        for index, scanned_file in enumerate([*diff.new, *diff.changed], start=1):
+            await self._commit_if_due(index)
             if not scanned_file.is_video:
                 continue
             parsed = parse(scanned_file.path)
@@ -285,7 +296,8 @@ class ScanService:
             )
             processed += 1
 
-        for pair in diff.merged:
+        for index, pair in enumerate(diff.merged, start=1):
+            await self._commit_if_due(index)
             record = file_by_path.get(pair.old.path)
             if record is None:
                 continue
@@ -322,7 +334,8 @@ class ScanService:
                 )
 
         if run.scan_mode == "full":
-            for recorded in diff.unchanged:
+            for index, recorded in enumerate(diff.unchanged, start=1):
+                await self._commit_if_due(index)
                 if recorded.role != "video":
                     continue
                 fresh_file = scanned_by_path.get(recorded.path)
@@ -344,7 +357,8 @@ class ScanService:
             # entries whose stored ancestry no longer matches how the current
             # parser reads the path, otherwise a parser upgrade can never heal an
             # incremental-only library. The check is regex-based, not guessit.
-            for recorded in diff.unchanged:
+            for index, recorded in enumerate(diff.unchanged, start=1):
+                await self._commit_if_due(index)
                 if recorded.role != "video":
                     continue
                 fresh_file = scanned_by_path.get(recorded.path)
@@ -364,13 +378,15 @@ class ScanService:
                 self._update_leaf(item, parsed, fresh_file, library.id)
                 processed += 1
 
-        for recorded in diff.unchanged:
+        for index, recorded in enumerate(diff.unchanged, start=1):
+            await self._commit_if_due(index)
             record = file_by_path.get(recorded.path)
             if record is not None:
                 record.last_seen_at = now
                 record.missing_since = None
 
-        for scanned_file in [*diff.new, *diff.changed]:
+        for index, scanned_file in enumerate([*diff.new, *diff.changed], start=1):
+            await self._commit_if_due(index)
             if scanned_file.is_video:
                 continue
             item_id = self._companion_item(scanned_file.path, video_index, item_by_key)
@@ -386,7 +402,8 @@ class ScanService:
                 file_by_key,
             )
 
-        for recorded in diff.missing:
+        for index, recorded in enumerate(diff.missing, start=1):
+            await self._commit_if_due(index)
             record = file_by_path.get(recorded.path)
             if record is not None and record.missing_since is None:
                 record.missing_since = now
@@ -746,7 +763,8 @@ class ScanService:
             cache[item.id] = result
             return result
 
-        for item in items:
+        for index, item in enumerate(items, start=1):
+            await self._commit_if_due(index)
             if item.status == ItemStatus.IGNORED.value:
                 continue
             if has_live(item):

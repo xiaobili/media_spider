@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 from app.core.errors import ErrorCode, ProviderError
-from app.db.models import Candidate, Endpoint, Library, MediaItem, Override
+from app.db.models import Candidate, Endpoint, Library, MediaItem, Override, Setting
 from app.db.session import Database
 from app.domain.enums import ItemStatus, MediaType
 from app.pipeline.scraper import Scraper, override_fingerprint
@@ -16,6 +16,7 @@ from app.providers.base import (
     SeasonMetadata,
 )
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 
 
 @pytest.fixture
@@ -464,3 +465,74 @@ async def test_type_mismatch_candidate_is_skipped(database: Database) -> None:
 
     assert outcome.status is ItemStatus.NEEDS_REVIEW
     assert outcome.message == "无匹配候选"
+
+
+class LockProbeProvider(FakeProvider):
+    def __init__(self, database: Database, **kwargs: Any) -> None:
+        super().__init__("tmdb", **kwargs)
+        self.probe_database = database
+        self.lock_errors: list[str] = []
+
+    async def fetch_season(self, provider_id: str, season: int) -> SeasonMetadata:
+        # While the provider call is in flight, an unrelated writer must be able
+        # to commit. Otherwise ApplyManager commits hit "database is locked"
+        # when a scheduled run scrapes at the same time.
+        try:
+            async with self.probe_database.session_factory() as db:
+                probe = await db.get(Setting, "lock-probe")
+                assert probe is not None
+                probe.value_json = {"season": season}
+                await db.commit()
+        except OperationalError as exc:
+            self.lock_errors.append(str(exc))
+        return SeasonMetadata(
+            season=season,
+            episodes=(EpisodeMeta(episode=1, title="Pilot", season=season),),
+        )
+
+
+async def test_scrape_does_not_hold_write_lock_across_provider_calls(
+    database: Database,
+) -> None:
+    library, _ = await seed_library(database, media_type="tv")
+    show = await add_item(
+        database, library.id, kind="tv", path="/Show", title="Show", year=2023
+    )
+    season = await add_item(
+        database,
+        library.id,
+        kind="season",
+        path="/Show/Season 1",
+        title=None,
+        season=1,
+        parent_id=show.id,
+    )
+    await add_item(
+        database,
+        library.id,
+        kind="episode",
+        path="/Show/Season 1/e01.mkv",
+        title=None,
+        season=1,
+        episode=1,
+        parent_id=season.id,
+    )
+    async with database.session_factory() as db:
+        db.add(Setting(key="lock-probe", value_json={}))
+        await db.commit()
+
+    probe_database = Database(
+        f"sqlite+aiosqlite:///{database.engine.url.database}", busy_timeout_ms=100
+    )
+    provider = LockProbeProvider(
+        probe_database,
+        candidates=[candidate(title="Show", year=2023, media_type=MediaType.TV)],
+        metadata=metadata(title="Show", year=2023),
+    )
+    try:
+        outcome = await scrape(database, show.id, library, {"tmdb": provider})
+    finally:
+        await probe_database.dispose()
+
+    assert outcome.status is ItemStatus.MATCHED
+    assert provider.lock_errors == []

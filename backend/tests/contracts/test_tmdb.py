@@ -486,14 +486,12 @@ async def test_cache_avoids_second_request(tmp_path: Path) -> None:
     await database.create_all()
     client = httpx.AsyncClient()
     try:
-        async with database.session_factory() as db:
-            provider = TMDBProvider(
-                api_key="key", client=client, cache=ProviderCache(db)
-            )
-            query = ScrapeQuery(titles=("繁花",), year=None, media_type=MediaType.MOVIE)
-            first = await provider.search(query)
-            second = await provider.search(query)
-            await db.commit()
+        provider = TMDBProvider(
+            api_key="key", client=client, cache=ProviderCache(database)
+        )
+        query = ScrapeQuery(titles=("繁花",), year=None, media_type=MediaType.MOVIE)
+        first = await provider.search(query)
+        second = await provider.search(query)
     finally:
         await client.aclose()
         await database.dispose()
@@ -532,13 +530,11 @@ async def test_detail_cache_is_scoped_by_provider_id(tmp_path: Path) -> None:
     await database.create_all()
     client = httpx.AsyncClient()
     try:
-        async with database.session_factory() as db:
-            provider = TMDBProvider(
-                api_key="key", client=client, cache=ProviderCache(db)
-            )
-            first = await provider.fetch("1", MediaType.TV)
-            second = await provider.fetch("2", MediaType.TV)
-            await db.commit()
+        provider = TMDBProvider(
+            api_key="key", client=client, cache=ProviderCache(database)
+        )
+        first = await provider.fetch("1", MediaType.TV)
+        second = await provider.fetch("2", MediaType.TV)
     finally:
         await client.aclose()
         await database.dispose()

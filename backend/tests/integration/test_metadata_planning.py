@@ -836,9 +836,9 @@ class MetadataTargetEndpoint:
         raise AssertionError("preflight must not download target contents")
 
 
-class UninspectableEndpoint(MetadataTargetEndpoint):
-    async def stat(self, path: str) -> FileInfo:
-        raise AssertionError("direct STRM target must not be inspected")
+class MissingTargetEndpoint(MetadataTargetEndpoint):
+    async def stat(self, path: str) -> FileInfo | None:
+        return None
 
 
 async def test_preflight_write_text_without_history_stays_pending(
@@ -947,10 +947,10 @@ async def test_preflight_write_text_skips_unchanged_applied_content(
     assert retouched.status == "pending"
 
 
-async def test_preflight_direct_strm_skips_target_inspection(
+async def test_preflight_missing_strm_stays_pending(
     database: Database, tmp_path: Path
 ) -> None:
-    """Direct STRM content is resolved at apply time, so it is never compared."""
+    """A STRM target that does not exist yet is still planned."""
     media = tmp_path / "media"
     library_id, endpoint_id = await seed(
         database, media, root_path="/Movies", media_type="movie"
@@ -964,7 +964,7 @@ async def test_preflight_direct_strm_skips_target_inspection(
             db,
             library,
             endpoint,
-            UninspectableEndpoint(),
+            MissingTargetEndpoint(),
             DEFAULT_TEMPLATES[MediaType.MOVIE],
         )
         strm_op = OperationDraft(
@@ -981,6 +981,47 @@ async def test_preflight_direct_strm_skips_target_inspection(
         [checked] = await planner.preflight([strm_op])
 
     assert checked.status == "pending"
+
+
+async def test_preflight_skips_existing_strm_regardless_of_strategy(
+    database: Database, tmp_path: Path
+) -> None:
+    """An existing STRM is never rewritten.
+
+    Resolver tokens are re-encrypted with a new IV on every plan, so byte
+    comparison alone would queue the same STRM for writing on every run. The
+    file itself is authoritative once it exists.
+    """
+    media = tmp_path / "media"
+    library_id, endpoint_id = await seed(
+        database, media, root_path="/Movies", media_type="movie"
+    )
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(
+            db,
+            library,
+            endpoint,
+            MetadataTargetEndpoint(),
+            DEFAULT_TEMPLATES[MediaType.MOVIE],
+        )
+        for strategy in ("resolver", "direct"):
+            strm_op = OperationDraft(
+                kind="write_text",
+                item_id=None,
+                role="strm",
+                source_path=None,
+                target_path="/A/A.strm",
+                payload={
+                    "content": "/api/stream/ep_source/A/old.mkv",
+                    "url_strategy": strategy,
+                },
+            )
+            [checked] = await planner.preflight([strm_op])
+            assert checked.status == "skipped"
 
 
 async def test_preflight_skips_upload_applied_with_same_source(

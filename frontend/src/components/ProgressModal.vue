@@ -4,6 +4,7 @@ defineProps<{
   steps: string[]
   progress: number
   text: string
+  indeterminate?: boolean
 }>()
 </script>
 
@@ -18,9 +19,14 @@ defineProps<{
     <div class="mt-4 flex flex-col items-center gap-3 text-center">
       <span class="loading loading-spinner loading-lg text-primary"></span>
       <p class="text-sm text-base-content/80">{{ text }}</p>
-      <progress class="progress progress-primary w-full" :value="progress" max="100"></progress>
+      <progress
+        v-if="!indeterminate"
+        class="progress progress-primary w-full"
+        :value="progress"
+        max="100"
+      ></progress>
       <p class="text-xs text-base-content/40">
-        {{ Math.round(progress) }}% · {{ steps.join(' · ') }}
+        <template v-if="!indeterminate">{{ Math.round(progress) }}% · </template>{{ steps.join(' · ') }}
       </p>
     </div>
   </section>
