@@ -414,6 +414,66 @@ async def test_tv_metadata_generates_all_nfo_kinds(
     }
 
 
+async def test_episode_nfo_uses_item_numbers_when_metadata_missing(
+    database: Database, tmp_path: Path
+) -> None:
+    """Unscraped episodes must still carry season/episode (and a fallback title).
+
+    Otherwise the written NFO has no ``<title>`` and Jellyfin falls back to the
+    filename or the embedded track title.
+    """
+    media = tmp_path / "media"
+    write(media / "TV" / "Show" / "Season 01" / "old.mkv")
+    library_id, endpoint_id = await seed(
+        database,
+        media,
+        root_path="/TV",
+        media_type="tv",
+        strm_options={"metadata_target": "source"},
+    )
+    show = await add_item(
+        database,
+        library_id,
+        kind="tv",
+        path="/Show",
+        title="Show",
+        year=2023,
+        metadata={"title": "Show"},
+    )
+    season = await add_item(
+        database,
+        library_id,
+        kind="season",
+        path="/Show/Season 01",
+        season=1,
+        parent_id=show,
+        metadata={},
+    )
+    episode = await add_item(
+        database,
+        library_id,
+        kind="episode",
+        path="/Show/Season 01/old.mkv",
+        title="Pilot",
+        season=1,
+        episode=1,
+        parent_id=season,
+        metadata={},
+    )
+    await add_file(database, episode, "/Show/Season 01/old.mkv")
+
+    plan = await run_plan(
+        database, library_id, endpoint_id, DEFAULT_TEMPLATES[MediaType.TV]
+    )
+
+    episode_nfo = ops_by_role(plan, "episode_nfo")
+    assert len(episode_nfo) == 1
+    content = episode_nfo[0].payload["content"]
+    assert "<title>Pilot</title>" in content
+    assert "<season>1</season>" in content
+    assert "<episode>1</episode>" in content
+
+
 async def test_metadata_target_mirror_uses_mirror_endpoint(
     database: Database, tmp_path: Path
 ) -> None:

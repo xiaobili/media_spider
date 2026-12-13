@@ -1,6 +1,7 @@
 """Unit-level scraping: search, score, select, fetch and persist."""
 
 import hashlib
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -17,7 +18,10 @@ from app.providers.base import (
     Metadata,
     ScrapeProvider,
     ScrapeQuery,
+    SeasonMetadata,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +73,26 @@ def _credits_payload(credits: Sequence[Any]) -> list[dict[str, Any]]:
             }
         )
     return payload
+
+
+def _season_candidates(
+    local_number: int, provider_seasons: Sequence[SeasonMetadata]
+) -> list[int]:
+    """Provider season numbers to try for a local season number.
+
+    Source releases often label a single-season show as "Season 04" (or any
+    other number). When the provider has no such season, fall back to its only
+    regular season, which is the only unambiguous mapping. Multi-season shows
+    with mismatched numbering stay untouched so we never guess between them.
+    """
+    provider_numbers = {season.season for season in provider_seasons}
+    if not provider_numbers or local_number in provider_numbers:
+        return [local_number]
+    if local_number > 0:
+        regular = sorted(number for number in provider_numbers if number > 0)
+        if len(regular) == 1:
+            return [local_number, regular[0]]
+    return [local_number]
 
 
 def _metadata_payload(
@@ -479,10 +503,45 @@ class Scraper:
             {episode.season if episode.season is not None else 1 for episode in episodes}
         )
         for number in season_numbers:
-            try:
-                season_metadata = await provider.fetch_season(metadata.provider_id, number)
-            except ProviderError:
+            candidates = _season_candidates(number, metadata.seasons)
+            season_metadata: SeasonMetadata | None = None
+            fetched_from = number
+            for index, candidate in enumerate(candidates):
+                try:
+                    fetched = await provider.fetch_season(
+                        metadata.provider_id, candidate
+                    )
+                except ProviderError:
+                    continue
+                if fetched.episodes or index == len(candidates) - 1:
+                    season_metadata = fetched
+                    fetched_from = candidate
+                    break
+            if season_metadata is None:
+                logger.warning(
+                    "provider season not found; episode metadata left empty",
+                    extra={
+                        "event": "scrape.season_missing",
+                        "provider": metadata.provider,
+                        "provider_id": metadata.provider_id,
+                        "season": number,
+                        "candidates": candidates,
+                    },
+                )
                 continue
+            if fetched_from != number:
+                logger.warning(
+                    "local season %s mapped to provider season %s",
+                    number,
+                    fetched_from,
+                    extra={
+                        "event": "scrape.season_remapped",
+                        "provider": metadata.provider,
+                        "provider_id": metadata.provider_id,
+                        "season": number,
+                        "provider_season": fetched_from,
+                    },
+                )
             season_item = season_items.get(number)
             if season_item is not None:
                 season_item.metadata_json = {

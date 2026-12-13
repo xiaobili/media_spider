@@ -596,8 +596,18 @@ class Planner:
                     nfo_path = join_logical_path(target_video_dir, "movie.nfo")
                     role = "movie_nfo"
                 else:
+                    # Fall back to the item's own numbering (and parsed title)
+                    # so an unscraped episode still yields a usable NFO instead
+                    # of one without <title>/<season>/<episode>.
+                    episode_metadata = dict(leaf.metadata_json or {})
+                    if leaf.season is not None:
+                        episode_metadata.setdefault("season", leaf.season)
+                    if leaf.episode_start is not None:
+                        episode_metadata.setdefault("episode", leaf.episode_start)
+                    if not episode_metadata.get("title") and leaf.parsed_title:
+                        episode_metadata["title"] = leaf.parsed_title
                     nfo_content = nfo_gen.episode_nfo(
-                        leaf.metadata_json or {},
+                        episode_metadata,
                         showtitle=top_metadata.get("title"),
                         style=style,
                     )

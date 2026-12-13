@@ -423,6 +423,102 @@ async def test_tv_metadata_distributes_episode_titles(database: Database) -> Non
     assert season_metadata["tmdb_id"] == "3572"
 
 
+async def test_tv_metadata_falls_back_to_single_provider_season(
+    database: Database,
+) -> None:
+    """A source-labelled "Season 04" must still get titles from a one-season show.
+
+    Sites often number a single-season release as "Season 04" (or similar).
+    The provider then has no season 4, and season metadata lookups fail unless
+    we fall back to the only regular season it does expose.
+    """
+    library, _ = await seed_library(database, media_type="tv")
+    async with database.session_factory() as db:
+        stored = await db.get(Library, library.id)
+        assert stored is not None
+        stored.provider_priority_json = ["tmdb"]
+        library.provider_priority_json = ["tmdb"]
+        show = MediaItem(
+            library_id=library.id,
+            kind="tv",
+            source_path="/Show",
+            parsed_title="Show",
+            year=2023,
+            status="parsed",
+        )
+        db.add(show)
+        await db.flush()
+        season = MediaItem(
+            library_id=library.id,
+            parent_id=show.id,
+            kind="season",
+            source_path="/Show/Season 04",
+            season=4,
+            status="parsed",
+        )
+        db.add(season)
+        await db.flush()
+        for number in (1, 2):
+            db.add(
+                MediaItem(
+                    library_id=library.id,
+                    parent_id=season.id,
+                    kind="episode",
+                    source_path=f"/Show/Season 04/e0{number}.mkv",
+                    season=4,
+                    episode_start=number,
+                    episode_end=number,
+                    status="parsed",
+                )
+            )
+        await db.commit()
+        show_id = show.id
+
+    provider = FakeProvider(
+        "tmdb",
+        candidates=[candidate(title="Show", year=2023, media_type=MediaType.TV)],
+        metadata=metadata(
+            title="Show",
+            year=2023,
+            seasons=(SeasonMetadata(season=1, title="第 1 季"),),
+        ),
+        seasons={
+            1: SeasonMetadata(
+                season=1,
+                title="第 1 季",
+                episodes=(
+                    EpisodeMeta(episode=1, title="第一集"),
+                    EpisodeMeta(episode=2, title="第二集"),
+                ),
+            )
+        },
+    )
+
+    outcome = await scrape(database, show_id, library, {"tmdb": provider})
+
+    assert outcome.status is ItemStatus.MATCHED
+    async with database.session_factory() as db:
+        episodes = list(
+            await db.scalars(
+                select(MediaItem).where(
+                    MediaItem.library_id == library.id, MediaItem.kind == "episode"
+                )
+            )
+        )
+        season = await db.scalar(
+            select(MediaItem).where(
+                MediaItem.library_id == library.id, MediaItem.kind == "season"
+            )
+        )
+    assert {item.episode_start: item.parsed_title for item in episodes} == {
+        1: "第一集",
+        2: "第二集",
+    }
+    assert all(item.metadata_json["title"] for item in episodes)
+    assert season is not None
+    assert season.metadata_json["title"] == "第 1 季"
+
+
 async def test_override_skips_search(database: Database) -> None:
     library, _ = await seed_library(database)
     item = await add_item(
