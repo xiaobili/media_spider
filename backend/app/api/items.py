@@ -31,15 +31,23 @@ from app.api.schemas import (
     ItemSummaryDTO,
     PageDTO,
     ProviderNameLiteral,
+    ProviderSearchResultDTO,
     RunAcceptedDTO,
 )
 from app.core.config import Settings
 from app.core.crypto import SecretCipher
-from app.core.errors import AppError, ErrorCode, NotFoundError, ValidationError
+from app.core.errors import (
+    AppError,
+    ErrorCode,
+    NotFoundError,
+    ProviderError,
+    ValidationError,
+)
 from app.core.paths import join_logical_path
 from app.db.models import Candidate, Library, MediaFile, MediaItem
-from app.domain.enums import ItemKind, RunKind
+from app.domain.enums import ItemKind, MediaType, RunKind
 from app.pipeline.scraper import Scraper
+from app.providers.base import CandidateData, ScrapeQuery
 from app.providers.registry import build_providers, close_providers
 from app.services import changeset_service, item_service, run_service
 
@@ -209,6 +217,20 @@ def _candidate_dto(candidate: Candidate) -> CandidateDTO:
         reason=features.get("reason")
         if isinstance(features.get("reason"), str)
         else None,
+    )
+
+
+def _search_result_dto(result: CandidateData) -> ProviderSearchResultDTO:
+    return ProviderSearchResultDTO(
+        provider=cast(ProviderNameLiteral, result.provider),
+        provider_id=result.provider_id,
+        title=result.title,
+        original_title=result.original_title,
+        year=result.year,
+        media_type=result.media_type.value,
+        overview=result.overview,
+        poster_url=result.poster_url,
+        rating=result.rating,
     )
 
 
@@ -523,3 +545,71 @@ async def match_item(
         await close_providers(providers)
 
     return await _detail(db, item, library)
+
+
+@router.get("/{item_id}/search", response_model=list[ProviderSearchResultDTO])
+async def search_item(
+    item_id: str,
+    request: Request,
+    q: str = Query(min_length=1, max_length=100),
+    context: AuthContext = Depends(require_user),
+    db: AsyncSession = Depends(get_db_session),
+) -> list[ProviderSearchResultDTO]:
+    item = await _get_item(db, item_id)
+    top = await item_service.top_item(db, item)
+    if top.kind not in (ItemKind.MOVIE.value, ItemKind.TV.value):
+        raise ValidationError("只能对 movie / tv 条目搜索")
+    library = await _get_library(db, top.library_id)
+    media_type = (
+        MediaType.MOVIE
+        if top.kind == ItemKind.MOVIE.value
+        else MediaType(library.media_type)
+    )
+    keyword = q.strip()
+    if not keyword:
+        raise ValidationError("搜索关键词不能为空")
+
+    secret = getattr(request.app.state, "secret_key", None)
+    if not secret:
+        raise AppError(code=ErrorCode.SECRET_KEY_MISSING)
+    providers = await build_providers(
+        request.app.state.database, SecretCipher(secret)
+    )
+    try:
+        priority = list(library.provider_priority_json or [])
+        ordered = [providers[name] for name in priority if name in providers]
+        ordered.extend(
+            provider for name, provider in providers.items() if name not in priority
+        )
+        supported = [
+            provider for provider in ordered if media_type in provider.supported_types
+        ]
+        if not supported:
+            raise NotFoundError("Provider 未配置")
+
+        query = ScrapeQuery(titles=(keyword,), year=None, media_type=media_type)
+        results: list[CandidateData] = []
+        errors: list[str] = []
+        succeeded = 0
+        for provider in supported:
+            try:
+                found = await provider.search(query)
+            except ProviderError as exc:
+                errors.append(f"{provider.name}: {exc.message}")
+                continue
+            succeeded += 1
+            results.extend(found)
+        if succeeded == 0 and errors:
+            raise ProviderError("；".join(errors))
+    finally:
+        await close_providers(providers)
+
+    seen: set[tuple[str, str]] = set()
+    unique: list[CandidateData] = []
+    for result in results:
+        key = (result.provider, result.provider_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(result)
+    return [_search_result_dto(result) for result in unique]

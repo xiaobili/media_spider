@@ -478,6 +478,18 @@ class CandidateDTO(BaseModel):
     reason: str | None
 
 
+class ProviderSearchResultDTO(BaseModel):
+    provider: ProviderNameLiteral
+    provider_id: str
+    title: str
+    original_title: str | None
+    year: int | None
+    media_type: MediaTypeLiteral
+    overview: str | None
+    poster_url: str | None
+    rating: float | None
+
+
 class ItemFileDTO(BaseModel):
     id: str
     path: str

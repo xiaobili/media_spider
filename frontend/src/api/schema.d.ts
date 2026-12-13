@@ -507,6 +507,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/items/{item_id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search Item */
+        get: operations["search_item_api_items__item_id__search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/items/{item_id}/undo": {
         parameters: {
             query?: never;
@@ -1788,6 +1805,33 @@ export interface components {
             /** Token */
             token?: string | null;
         };
+        /** ProviderSearchResultDTO */
+        ProviderSearchResultDTO: {
+            /**
+             * Media Type
+             * @enum {string}
+             */
+            media_type: "movie" | "tv" | "anime";
+            /** Original Title */
+            original_title: string | null;
+            /** Overview */
+            overview: string | null;
+            /** Poster Url */
+            poster_url: string | null;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "tmdb" | "bangumi";
+            /** Provider Id */
+            provider_id: string;
+            /** Rating */
+            rating: number | null;
+            /** Title */
+            title: string;
+            /** Year */
+            year: number | null;
+        };
         /** RunAcceptedDTO */
         RunAcceptedDTO: {
             /** Events Url */
@@ -3038,6 +3082,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunAcceptedDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    search_item_api_items__item_id__search_get: {
+        parameters: {
+            query: {
+                q: string;
+            };
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderSearchResultDTO"][];
                 };
             };
             /** @description Validation Error */

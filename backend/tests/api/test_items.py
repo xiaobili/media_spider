@@ -3,10 +3,11 @@ import sqlite3
 from typing import Any, ClassVar
 
 import pytest
+from app.core.errors import ProviderError
 from app.core.ids import new_id
 from app.core.time import utc_now_iso
 from app.domain.enums import MediaType
-from app.providers.base import EpisodeMeta, Metadata, SeasonMetadata
+from app.providers.base import CandidateData, EpisodeMeta, Metadata, SeasonMetadata
 from fastapi.testclient import TestClient
 
 METADATA = {
@@ -382,6 +383,288 @@ class FakeProvider:
 
     async def aclose(self) -> None:
         return None
+
+
+class RecordingProvider:
+    name: ClassVar[str] = "tmdb"
+    supported_types: ClassVar[set[MediaType]] = {
+        MediaType.MOVIE,
+        MediaType.TV,
+        MediaType.ANIME,
+    }
+
+    def __init__(
+        self,
+        *,
+        name: str = "tmdb",
+        results: list[CandidateData] | None = None,
+        error: str | None = None,
+        supported: set[MediaType] | None = None,
+    ) -> None:
+        self.name = name
+        self.results = results or []
+        self.error = error
+        if supported is not None:
+            self.supported_types = supported
+        self.queries: list[Any] = []
+
+    async def search(self, query: Any) -> list[CandidateData]:
+        self.queries.append(query)
+        if self.error is not None:
+            raise ProviderError(self.error)
+        return list(self.results)
+
+
+def _candidate(
+    *,
+    provider: str = "tmdb",
+    provider_id: str = "7",
+    title: str = "繁花",
+) -> CandidateData:
+    return CandidateData(
+        provider=provider,
+        provider_id=provider_id,
+        title=title,
+        original_title="Blossoms",
+        year=2023,
+        media_type=MediaType.TV,
+        overview="上海往事",
+        poster_url=None,
+        rating=8.5,
+    )
+
+
+def _patch_providers(
+    monkeypatch: pytest.MonkeyPatch, providers: dict[str, Any]
+) -> None:
+    import app.api.items as items_module
+
+    async def fake_build(db: Any, cipher: Any) -> dict[str, Any]:
+        return providers
+
+    async def fake_close(entries: Any) -> None:
+        return None
+
+    monkeypatch.setattr(items_module, "build_providers", fake_build)
+    monkeypatch.setattr(items_module, "close_providers", fake_close)
+
+
+def test_search_merges_providers_for_tv_item(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+        year=2023,
+        status="needs_review",
+    )
+    tmdb = RecordingProvider(results=[_candidate()])
+    bangumi = RecordingProvider(
+        name="bangumi",
+        results=[_candidate(provider="bangumi", provider_id="9", title="繁花 动画")],
+    )
+    _patch_providers(monkeypatch, {"tmdb": tmdb, "bangumi": bangumi})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": " 繁花 "})
+
+    assert response.status_code == 200
+    assert [
+        (entry["provider"], entry["provider_id"], entry["title"])
+        for entry in response.json()
+    ] == [
+        ("tmdb", "7", "繁花"),
+        ("bangumi", "9", "繁花 动画"),
+    ]
+    assert tmdb.queries[0].titles == ("繁花",)
+    assert tmdb.queries[0].media_type == MediaType.TV
+    assert bangumi.queries[0].titles == ("繁花",)
+
+
+def test_search_uses_movie_media_type_for_movie_items(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/SearchMovie",
+        title="繁花",
+        year=2023,
+    )
+    tmdb = RecordingProvider()
+    _patch_providers(monkeypatch, {"tmdb": tmdb})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 200
+    assert tmdb.queries[0].media_type == MediaType.MOVIE
+
+
+def test_search_deduplicates_same_provider_id(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+    )
+    tmdb = RecordingProvider(results=[_candidate(), _candidate()])
+    _patch_providers(monkeypatch, {"tmdb": tmdb})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+
+
+def test_search_skips_providers_that_do_not_support_media_type(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+    )
+    tmdb = RecordingProvider(results=[_candidate()])
+    movies_only = RecordingProvider(name="bangumi", supported={MediaType.MOVIE})
+    _patch_providers(monkeypatch, {"tmdb": tmdb, "bangumi": movies_only})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 200
+    assert [entry["provider"] for entry in response.json()] == ["tmdb"]
+    assert movies_only.queries == []
+
+
+def test_search_returns_results_when_one_provider_fails(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+    )
+    tmdb = RecordingProvider(results=[_candidate()])
+    bangumi = RecordingProvider(name="bangumi", error="Bangumi 限流")
+    _patch_providers(monkeypatch, {"tmdb": tmdb, "bangumi": bangumi})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 200
+    assert [entry["provider"] for entry in response.json()] == ["tmdb"]
+
+
+def test_search_reports_error_when_all_providers_fail(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+    )
+    _patch_providers(
+        monkeypatch,
+        {"tmdb": RecordingProvider(error="TMDB 限流")},
+    )
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 502
+    assert response.json()["code"] == "PROVIDER_UNAVAILABLE"
+    assert "TMDB 限流" in response.json()["message"]
+
+
+def test_search_rejects_blank_keyword(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+    )
+    _patch_providers(monkeypatch, {"tmdb": RecordingProvider()})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "   "})
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+def test_search_rejects_non_top_level_item(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    season_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="season",
+        path="/SearchShow/Season 01",
+        season=1,
+    )
+    _patch_providers(monkeypatch, {"tmdb": RecordingProvider()})
+
+    response = client.get(f"/api/items/{season_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
+def test_search_requires_a_configured_provider(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/SearchShow",
+        title="繁花",
+    )
+    _patch_providers(monkeypatch, {})
+
+    response = client.get(f"/api/items/{item_id}/search", params={"q": "繁花"})
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "NOT_FOUND"
+    assert response.json()["message"] == "Provider 未配置"
 
 
 def test_manual_match_updates_item_and_override(

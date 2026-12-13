@@ -38,6 +38,7 @@ def test_expected_routes_exist(tmp_path: Path) -> None:
         "/api/runs/{run_id}/cancel",
         "/api/items",
         "/api/items/{item_id}",
+        "/api/items/{item_id}/search",
         "/api/items/{item_id}/scan",
         "/api/items/{item_id}/match",
         "/api/items/{item_id}/ignore",

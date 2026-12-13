@@ -12,9 +12,9 @@ import {
   useSettingsQuery,
 } from '@/api/queries'
 import type {
-  CandidateDTO,
   ChangeSetAckDTO,
   ItemDetailDTO,
+  MatchChoice,
   RunAcceptedDTO,
 } from '@/api/types'
 import CandidateCard from '@/components/CandidateCard.vue'
@@ -28,6 +28,7 @@ import PreviewPanel from '@/components/PreviewPanel.vue'
 import RenameModal from '@/components/RenameModal.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { useChangesetPlan } from '@/composables/useChangesetPlan'
+import { useProviderSearch } from '@/composables/useProviderSearch'
 import { artColors } from '@/lib/art'
 import { waitForChangeset } from '@/lib/changesetPoll'
 import {
@@ -78,6 +79,14 @@ const top = computed<ItemDetailDTO | null>(() => {
 })
 const topId = computed(() => top.value?.id ?? item.value?.id ?? '')
 const candidates = computed(() => top.value?.candidates ?? [])
+const {
+  results: searchResults,
+  searching,
+  error: searchError,
+  query: searchQuery,
+  search: runSearch,
+  reset: resetSearch,
+} = useProviderSearch(topId)
 
 const tab = shallowRef<
   'overview' | 'episodes' | 'candidates' | 'files' | 'preview' | 'history'
@@ -85,10 +94,21 @@ const tab = shallowRef<
 const matchOpen = shallowRef(false)
 const renameOpen = shallowRef(false)
 
+function openMatch(): void {
+  resetSearch()
+  matchOpen.value = true
+}
+
+function closeMatch(): void {
+  matchOpen.value = false
+  resetSearch()
+}
+
 watch(itemId, () => {
   tab.value = 'overview'
   matchOpen.value = false
   renameOpen.value = false
+  resetSearch()
 })
 
 const backdropStyle = computed(() => {
@@ -196,15 +216,16 @@ async function plan(): Promise<void> {
   })
 }
 
-async function chooseCandidate(candidate: CandidateDTO): Promise<void> {
+async function chooseCandidate(choice: MatchChoice): Promise<void> {
   try {
     await apiRequest(`/api/items/${topId.value}/match`, {
       method: 'POST',
-      body: { provider: candidate.provider, provider_id: candidate.provider_id },
+      body: { provider: choice.provider, provider_id: choice.provider_id },
     })
     await invalidateItem()
     matchOpen.value = false
-    ui.pushToast(`已匹配到「${candidate.title}」`, 'success')
+    resetSearch()
+    ui.pushToast(`已匹配到「${choice.title}」`, 'success')
   } catch (error) {
     ui.pushToast(error instanceof Error ? error.message : '匹配失败', 'danger')
   }
@@ -365,7 +386,7 @@ function openEpisode(episodeId: string): void {
                 <button class="btn btn-outline btn-sm" type="button" @click="plan">
                   <Icon name="arrowDown" :size="16" /> 生成变更单
                 </button>
-                <button class="btn btn-outline btn-sm" type="button" @click="matchOpen = true">
+                <button class="btn btn-outline btn-sm" type="button" @click="openMatch">
                   <Icon name="search" :size="16" /> 手动匹配
                 </button>
                 <button
@@ -534,7 +555,12 @@ function openEpisode(episodeId: string): void {
       :open="matchOpen"
       :item="top"
       :candidates="candidates"
-      @close="matchOpen = false"
+      :search-results="searchResults"
+      :searching="searching"
+      :search-error="searchError"
+      :search-query="searchQuery"
+      @close="closeMatch"
+      @search="runSearch"
       @choose="chooseCandidate"
     />
     <RenameModal
