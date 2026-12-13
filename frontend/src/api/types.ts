@@ -45,6 +45,7 @@ export type NamingTemplateDTO = Schemas['NamingTemplateDTO']
 export type EmbySettingsDTO = Schemas['EmbySettingsDTO']
 export type EmbySettingsUpdateDTO = Schemas['EmbySettingsUpdateDTO']
 export type EmbyLibraryMappingDTO = Schemas['EmbyLibraryMappingDTO']
+export type EmbyPathMappingDTO = Schemas['EmbyPathMappingDTO']
 export type NotificationSettingsDTO = Schemas['NotificationSettingsDTO']
 export type SettingsTestDTO = Schemas['SettingsTestDTO']
 export type PageOf<T> = {

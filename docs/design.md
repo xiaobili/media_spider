@@ -492,10 +492,11 @@ Override（按 Library + 指纹）
 
 ### 5.7 后处理（Emby / Jellyfin）
 
-- 配置 Emby 地址、API Key、媒体库映射（库名或 ItemId）。
-- 应用成功后可选调用：
-  - `POST /Library/Refresh`（全库刷新，简单）
-  - `POST /Items/{ItemId}/Refresh`（定向刷新，推荐）
+- 配置 Emby 地址、API Key、媒体库映射（库名 + 可选 ItemId）、可选路径前缀映射。
+- 应用成功后按以下顺序刷新，失败不影响应用结果，只记录告警：
+  - `POST /Library/Media/Updated` 上报本次变更的本地绝对路径（增量，优先）
+  - `POST /Items/{ItemId}/Refresh`（无路径可上报时定向刷新；ItemId 可按库名自动解析）
+  - `POST /Library/Refresh`（无法定位库时全库兜底）
 - 验证（v1.0）：拉取 Emby 对应库的条目，与预期条目做比对，报告缺失 / 命名异常。
 - 失败不影响应用结果，只记录告警。
 

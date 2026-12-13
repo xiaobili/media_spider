@@ -29,6 +29,7 @@ def test_settings_exposes_defaults(client: TestClient) -> None:
         "api_key_configured": False,
         "api_key_masked": None,
         "library_mappings": [],
+        "path_mappings": [],
     }
     templates = body["templates"]
     assert len(templates) == 3

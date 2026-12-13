@@ -1036,6 +1036,16 @@ export interface components {
             /** Library Id */
             library_id: string;
         };
+        /**
+         * EmbyPathMappingDTO
+         * @description Translate a MediaSpider path prefix into Jellyfin's mount prefix.
+         */
+        EmbyPathMappingDTO: {
+            /** Source Prefix */
+            source_prefix: string;
+            /** Target Prefix */
+            target_prefix: string;
+        };
         /** EmbySettingsDTO */
         EmbySettingsDTO: {
             /** Api Key Configured */
@@ -1046,6 +1056,8 @@ export interface components {
             base_url: string | null;
             /** Library Mappings */
             library_mappings: components["schemas"]["EmbyLibraryMappingDTO"][];
+            /** Path Mappings */
+            path_mappings: components["schemas"]["EmbyPathMappingDTO"][];
         };
         /** EmbySettingsUpdateDTO */
         EmbySettingsUpdateDTO: {
@@ -1058,6 +1070,8 @@ export interface components {
             base_url?: string | null;
             /** Library Mappings */
             library_mappings?: components["schemas"]["EmbyLibraryMappingDTO"][] | null;
+            /** Path Mappings */
+            path_mappings?: components["schemas"]["EmbyPathMappingDTO"][] | null;
         };
         /** EndpointBrowseDTO */
         EndpointBrowseDTO: {

@@ -36,6 +36,9 @@ def test_put_emby_encrypts_key_and_masks_response(
                     "emby_item_id": "42",
                 }
             ],
+            "path_mappings": [
+                {"source_prefix": "/mnt/media", "target_prefix": "/data/media"}
+            ],
         },
         headers=auth_headers,
     )
@@ -48,11 +51,33 @@ def test_put_emby_encrypts_key_and_masks_response(
     assert payload["library_mappings"] == [
         {"library_id": "lib_1", "emby_library": "Movies", "emby_item_id": "42"}
     ]
+    assert payload["path_mappings"] == [
+        {"source_prefix": "/mnt/media", "target_prefix": "/data/media"}
+    ]
 
     row = _emby_row(client)
     assert row["api_key_enc"] != "abcd1234"
     cipher = SecretCipher(client.app.state.secret_key)
     assert cipher.decrypt(row["api_key_enc"]) == "abcd1234"
+
+
+def test_path_mappings_are_normalized_and_optional(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    response = client.put(
+        "/api/settings/emby",
+        json={
+            "path_mappings": [
+                {"source_prefix": "/mnt/media/", "target_prefix": "/data/media/"}
+            ]
+        },
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["path_mappings"] == [
+        {"source_prefix": "/mnt/media", "target_prefix": "/data/media"}
+    ]
 
 
 def test_get_settings_returns_emby_mask(

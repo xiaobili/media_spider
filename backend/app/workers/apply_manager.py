@@ -98,7 +98,9 @@ class ApplyManager:
             finally:
                 await close_adapter(adapter)
             if action == "apply":
-                await emby_service.refresh_after_apply(self.database, library.id)
+                await emby_service.refresh_after_apply(
+                    self.database, library.id, changeset_id=changeset_id
+                )
             await self._notify_terminal(changeset_id)
         except Exception as exc:
             logger.exception(

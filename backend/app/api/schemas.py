@@ -631,11 +631,27 @@ class EmbyLibraryMappingDTO(BaseModel):
     emby_item_id: str | None
 
 
+class EmbyPathMappingDTO(BaseModel):
+    """Translate a MediaSpider path prefix into Jellyfin's mount prefix."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_prefix: str = Field(min_length=1)
+    target_prefix: str = Field(min_length=1)
+
+    @field_validator("source_prefix", "target_prefix")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str) -> str:
+        stripped = value.rstrip("/")
+        return stripped or "/"
+
+
 class EmbySettingsDTO(BaseModel):
     base_url: str | None
     api_key_configured: bool
     api_key_masked: str | None
     library_mappings: list[EmbyLibraryMappingDTO]
+    path_mappings: list[EmbyPathMappingDTO]
 
 
 class EmbySettingsUpdateDTO(BaseModel):
@@ -645,6 +661,7 @@ class EmbySettingsUpdateDTO(BaseModel):
     # Empty string keeps the stored key; null clears it; omitted leaves it alone.
     api_key: str | None = ""
     library_mappings: list[EmbyLibraryMappingDTO] | None = None
+    path_mappings: list[EmbyPathMappingDTO] | None = None
 
     @field_validator("base_url")
     @classmethod

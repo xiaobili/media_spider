@@ -626,6 +626,28 @@
         "title": "EmbyLibraryMappingDTO",
         "type": "object"
       },
+      "EmbyPathMappingDTO": {
+        "additionalProperties": false,
+        "description": "Translate a MediaSpider path prefix into Jellyfin's mount prefix.",
+        "properties": {
+          "source_prefix": {
+            "minLength": 1,
+            "title": "Source Prefix",
+            "type": "string"
+          },
+          "target_prefix": {
+            "minLength": 1,
+            "title": "Target Prefix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_prefix",
+          "target_prefix"
+        ],
+        "title": "EmbyPathMappingDTO",
+        "type": "object"
+      },
       "EmbySettingsDTO": {
         "properties": {
           "api_key_configured": {
@@ -660,13 +682,21 @@
             },
             "title": "Library Mappings",
             "type": "array"
+          },
+          "path_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/EmbyPathMappingDTO"
+            },
+            "title": "Path Mappings",
+            "type": "array"
           }
         },
         "required": [
           "base_url",
           "api_key_configured",
           "api_key_masked",
-          "library_mappings"
+          "library_mappings",
+          "path_mappings"
         ],
         "title": "EmbySettingsDTO",
         "type": "object"
@@ -710,6 +740,20 @@
               }
             ],
             "title": "Library Mappings"
+          },
+          "path_mappings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EmbyPathMappingDTO"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path Mappings"
           }
         },
         "title": "EmbySettingsUpdateDTO",

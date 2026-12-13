@@ -1669,11 +1669,17 @@ interface EmbyLibraryMappingDTO {
   emby_item_id: string | null;
 }
 
+interface EmbyPathMappingDTO {
+  source_prefix: string;
+  target_prefix: string;
+}
+
 interface EmbySettingsDTO {
   base_url: string | null;
   api_key_configured: boolean;
   api_key_masked: string | null;
   library_mappings: EmbyLibraryMappingDTO[];
+  path_mappings: EmbyPathMappingDTO[];
 }
 
 interface SettingsDTO {
@@ -2230,11 +2236,19 @@ class PlaybackUrlResolver(Protocol):
 
 ### 8.8 Emby / Jellyfin
 
-- 配置：地址、API Key（加密）、库映射（库名或 ItemId）。
-- 应用成功后可选：
-  - `POST /Library/Refresh`（全库）；
-  - `POST /Items/{ItemId}/Refresh`（定向，推荐）。
-- 失败只记录告警，不影响应用结果。
+- 配置：地址、API Key（加密）、库映射（库名 + 可选 ItemId）、可选路径前缀映射。
+- 应用成功后在后台刷新；失败只记录告警，不影响应用结果。按以下顺序选择：
+  1. `POST /Library/Media/Updated`：把本次应用的 rename/move/upload/write_text
+     折算为 Jellyfin 可见的本地绝对路径并上报。rename/move 报告源路径
+     `Deleted`、目标路径 `Created`；upload/write_text 报告 `Modified`。
+     OpenList 逻辑路径无法被 Jellyfin 访问，自动跳过；`mkdir` 不产生条目。
+  2. 无路径可上报时，`POST /Items/{ItemId}/Refresh`。ItemId 取配置值；未配置
+     时按 `emby_library` 从 `GET /Library/VirtualFolders` 解析。请求显式携带
+     `metadataRefreshMode=Default&imageRefreshMode=Default`（服务端默认
+     `None`，不会真正刷新元数据/图片）。
+  3. 仍无法定位库时，`POST /Library/Refresh` 全库扫描。
+- 路径前缀映射（`path_mappings`）：把本服务看到的路径前缀替换为 Jellyfin
+  挂载的路径前缀，用于 Docker 等两边挂载点不同的部署；按最长前缀匹配。
 - v1.0：拉取 Emby 条目与预期比对，报告缺失 / 命名异常。
 
 ### 8.9 置信度门控（M5）
@@ -2346,7 +2360,11 @@ class EndpointCapabilities:
 ### 9.4 Emby
 
 - 认证：API Key。
-- 接口：`/Library/Refresh`、`/Items/{ItemId}/Refresh`、条目查询。
+- 接口：`/System/Info`（连通性）、`/Library/Media/Updated`（路径级增量刷新）、
+  `/Items/{ItemId}/Refresh`（定向刷新）、`/Library/Refresh`（全库兜底）、
+  `/Library/VirtualFolders`（按库名解析 ItemId）。
+- 定向刷新显式传 `metadataRefreshMode=Default&imageRefreshMode=Default`；
+  API 默认 `None` 不会真正刷新。
 - 超时短；失败只记日志。
 - 不参与识别或计划。
 

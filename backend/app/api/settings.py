@@ -19,6 +19,7 @@ from app.api.deps import (
 from app.api.schemas import (
     CleanupSettingsDTO,
     EmbyLibraryMappingDTO,
+    EmbyPathMappingDTO,
     EmbySettingsDTO,
     EmbySettingsUpdateDTO,
     GeneralSettingsDTO,
@@ -107,6 +108,13 @@ def _emby_dto(config: emby_service.EmbyConfig, cipher: SecretCipher | None) -> E
                 emby_item_id=mapping["emby_item_id"],
             )
             for mapping in config.library_mappings
+        ],
+        path_mappings=[
+            EmbyPathMappingDTO(
+                source_prefix=mapping["source_prefix"],
+                target_prefix=mapping["target_prefix"],
+            )
+            for mapping in config.path_mappings
         ],
     )
 
@@ -200,6 +208,10 @@ async def put_emby(
     if "library_mappings" in updates and payload.library_mappings is not None:
         config.library_mappings = [
             mapping.model_dump() for mapping in payload.library_mappings
+        ]
+    if "path_mappings" in updates and payload.path_mappings is not None:
+        config.path_mappings = [
+            mapping.model_dump() for mapping in payload.path_mappings
         ]
 
     await emby_service.save_config(db, config)

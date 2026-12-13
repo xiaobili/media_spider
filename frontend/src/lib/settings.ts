@@ -1,5 +1,6 @@
 import type {
   EmbyLibraryMappingDTO,
+  EmbyPathMappingDTO,
   EmbySettingsUpdateDTO,
   ProviderConfigUpdateDTO,
 } from '@/api/types'
@@ -33,6 +34,7 @@ export interface EmbyForm {
   apiKey: string
   clearKey: boolean
   mappings: EmbyLibraryMappingDTO[]
+  pathMappings: EmbyPathMappingDTO[]
 }
 
 export function embyUpdatePayload(form: EmbyForm): EmbySettingsUpdateDTO {
@@ -40,6 +42,12 @@ export function embyUpdatePayload(form: EmbyForm): EmbySettingsUpdateDTO {
     base_url: form.baseUrl.trim() || null,
     api_key: form.clearKey ? null : form.apiKey,
     library_mappings: form.mappings,
+    path_mappings: form.pathMappings
+      .map((mapping) => ({
+        source_prefix: mapping.source_prefix.trim(),
+        target_prefix: mapping.target_prefix.trim(),
+      }))
+      .filter((mapping) => mapping.source_prefix && mapping.target_prefix),
   }
 }
 

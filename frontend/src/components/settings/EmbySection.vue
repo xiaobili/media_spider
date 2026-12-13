@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/vue-query'
 
 import { apiRequest } from '@/api/client'
 import { useLibrariesQuery, useSettingsQuery } from '@/api/queries'
-import type { EmbyLibraryMappingDTO } from '@/api/types'
+import type { EmbyLibraryMappingDTO, EmbyPathMappingDTO } from '@/api/types'
 import Icon from '@/components/Icon.vue'
 import { embyUpdatePayload } from '@/lib/settings'
 import { useUiStore } from '@/stores/ui'
@@ -22,6 +22,7 @@ const form = reactive({
   apiKey: '',
   clearKey: false,
   mappings: [] as EmbyLibraryMappingDTO[],
+  pathMappings: [] as EmbyPathMappingDTO[],
 })
 
 watch(
@@ -30,6 +31,7 @@ watch(
     if (!value) return
     form.baseUrl = value.base_url ?? ''
     form.mappings = value.library_mappings.map((mapping) => ({ ...mapping }))
+    form.pathMappings = value.path_mappings.map((mapping) => ({ ...mapping }))
     form.apiKey = ''
     form.clearKey = false
   },
@@ -51,6 +53,19 @@ function removeMapping(index: number): void {
   form.mappings = form.mappings.filter((_mapping, current) => current !== index)
 }
 
+function addPathMapping(): void {
+  form.pathMappings = [
+    ...form.pathMappings,
+    { source_prefix: '', target_prefix: '' },
+  ]
+}
+
+function removePathMapping(index: number): void {
+  form.pathMappings = form.pathMappings.filter(
+    (_mapping, current) => current !== index,
+  )
+}
+
 async function save(): Promise<void> {
   pending.value = true
   try {
@@ -61,6 +76,7 @@ async function save(): Promise<void> {
         apiKey: form.apiKey,
         clearKey: form.clearKey,
         mappings: form.mappings,
+        pathMappings: form.pathMappings,
       }),
     })
     await queryClient.invalidateQueries({ queryKey: ['settings'] })
@@ -94,7 +110,7 @@ async function test(): Promise<void> {
       <div>
         <h2 class="text-lg font-semibold">Emby / Jellyfin</h2>
         <p class="text-xs text-base-content/40">
-          应用成功后自动按映射刷新媒体库。失败只记录告警，不影响应用结果。
+          应用成功后按实际变更的文件通知 Jellyfin 增量刷新；无法确定路径时才回退到媒体库刷新。失败只记录告警，不影响应用结果。
         </p>
       </div>
       <button class="btn btn-primary btn-sm" type="button" :disabled="pending" @click="save">
@@ -149,13 +165,43 @@ async function test(): Promise<void> {
             </option>
           </select>
           <input v-model="mapping.emby_library" class="input input-sm input-bordered" placeholder="Emby 库名" />
-          <input v-model="mapping.emby_item_id" class="input input-sm input-bordered mono" placeholder="ItemId（可选）" />
+          <input v-model="mapping.emby_item_id" class="input input-sm input-bordered mono" placeholder="ItemId（可选，留空自动解析）" />
           <button class="btn btn-ghost btn-sm text-error" type="button" aria-label="移除映射" @click="removeMapping(index)">
             <Icon name="trash" :size="15" />
           </button>
         </div>
         <p v-if="!form.mappings.length" class="rounded-lg border border-dashed border-white/10 px-3 py-4 text-center text-[11px] text-base-content/40">
           还没有映射；保存时留空表示不对任何库刷新。
+        </p>
+      </div>
+    </div>
+
+    <div class="mt-4">
+      <div class="mb-2 flex items-center justify-between gap-3">
+        <div>
+          <h3 class="text-xs font-semibold">路径映射（可选）</h3>
+          <p class="text-[11px] text-base-content/40">
+            当本服务与 Jellyfin 挂载路径不同时，把本服务的路径前缀替换为 Jellyfin 看到的路径前缀。
+          </p>
+        </div>
+        <button class="btn btn-outline btn-sm" type="button" @click="addPathMapping">
+          <Icon name="plus" :size="14" /> 添加映射
+        </button>
+      </div>
+      <div class="flex flex-col gap-2">
+        <div
+          v-for="(mapping, index) in form.pathMappings"
+          :key="index"
+          class="grid grid-cols-[1fr_1fr_auto] gap-2 rounded-lg border border-white/8 bg-base-300 p-2 max-sm:grid-cols-1"
+        >
+          <input v-model="mapping.source_prefix" class="input input-sm input-bordered mono" placeholder="本服务路径前缀，如 /mnt/media" />
+          <input v-model="mapping.target_prefix" class="input input-sm input-bordered mono" placeholder="Jellyfin 路径前缀，如 /data/media" />
+          <button class="btn btn-ghost btn-sm text-error" type="button" aria-label="移除路径映射" @click="removePathMapping(index)">
+            <Icon name="trash" :size="15" />
+          </button>
+        </div>
+        <p v-if="!form.pathMappings.length" class="rounded-lg border border-dashed border-white/10 px-3 py-4 text-center text-[11px] text-base-content/40">
+          路径一致时无需配置；空行保存时会被忽略。
         </p>
       </div>
     </div>

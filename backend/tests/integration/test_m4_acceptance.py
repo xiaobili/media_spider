@@ -7,6 +7,7 @@ operations to source, mirror and STRM endpoints; the STRM holds a signed
 Emby refresh fires after apply and its failure never changes the apply result.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -195,7 +196,7 @@ async def test_metadata_strm_and_emby_end_to_end(
     poster_route = respx.get(POSTER_URL).mock(
         return_value=httpx.Response(200, content=PNG_BYTES, headers={"content-type": "image/png"})
     )
-    refresh_route = respx.post(f"{EMBY_BASE}/Items/item_9/Refresh").mock(
+    media_route = respx.post(f"{EMBY_BASE}/Library/Media/Updated").mock(
         return_value=httpx.Response(204)
     )
 
@@ -231,7 +232,14 @@ async def test_metadata_strm_and_emby_end_to_end(
 
     # Source and mirror share the same poster URL; one apply run downloads it once.
     assert poster_route.call_count == 1
-    assert refresh_route.called
+    assert media_route.called
+    reported = {
+        update["Path"]
+        for update in json.loads(media_route.calls[0].request.content)["Updates"]
+    }
+    assert str(source_dir / "movie.nfo") in reported
+    assert str(mirror_dir / "movie.nfo") in reported
+    assert str(strm_path) in reported
 
     async with database.session_factory() as db:
         stored = await db.get(ChangeSet, changeset_id)
@@ -249,7 +257,7 @@ async def test_emby_failure_does_not_affect_apply(
     )
     await seed_movie(database, library_id)
     await seed_emby(database, library_id=library_id, item_id=None)
-    respx.post(f"{EMBY_BASE}/Library/Refresh").mock(
+    respx.post(f"{EMBY_BASE}/Library/Media/Updated").mock(
         return_value=httpx.Response(500, text="boom")
     )
 

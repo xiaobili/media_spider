@@ -37,6 +37,10 @@ describe('providerUpdatePayload', () => {
 })
 
 describe('embyUpdatePayload', () => {
+  const pathMappings = [
+    { source_prefix: '/mnt/media', target_prefix: '/data/media' },
+  ]
+
   it('keeps the key with an empty string and clears with the flag', () => {
     const mappings = [
       { library_id: 'lib_1', emby_library: 'Movies', emby_item_id: '42' },
@@ -47,8 +51,14 @@ describe('embyUpdatePayload', () => {
         apiKey: '',
         clearKey: false,
         mappings,
+        pathMappings,
       }),
-    ).toMatchObject({ base_url: 'http://emby.local:8096', api_key: '', library_mappings: mappings })
+    ).toMatchObject({
+      base_url: 'http://emby.local:8096',
+      api_key: '',
+      library_mappings: mappings,
+      path_mappings: pathMappings,
+    })
 
     expect(
       embyUpdatePayload({
@@ -56,8 +66,24 @@ describe('embyUpdatePayload', () => {
         apiKey: '',
         clearKey: true,
         mappings,
+        pathMappings,
       }).api_key,
     ).toBeNull()
+  })
+
+  it('drops blank path mapping rows', () => {
+    expect(
+      embyUpdatePayload({
+        baseUrl: '',
+        apiKey: '',
+        clearKey: false,
+        mappings: [],
+        pathMappings: [
+          { source_prefix: '  ', target_prefix: '/data/media' },
+          { source_prefix: '/mnt/media', target_prefix: ' ' },
+        ],
+      }).path_mappings,
+    ).toEqual([])
   })
 })
 
