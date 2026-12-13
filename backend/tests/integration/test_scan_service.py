@@ -1,3 +1,4 @@
+import asyncio
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -8,7 +9,7 @@ from app.db.models import Endpoint, Library, MediaFile, MediaItem, Run
 from app.db.session import Database
 from app.domain.enums import Layout
 from app.services.scan_service import ScanService, ScanStats
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 
 @pytest.fixture
@@ -466,3 +467,53 @@ async def test_full_scan_reprocesses_unchanged(
     assert stats.processed == 2
     assert stats.skipped == 0
     assert len(await items_of(database, library_id, "episode")) == 2
+
+
+async def test_scan_releases_write_lock_before_processing_next_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan must not hold SQLite's writer lock across per-item work.
+
+    Parsing is CPU-bound and can take longer than another writer's
+    ``busy_timeout``. The transaction from the previous item has to be
+    committed before the next item is parsed, or a concurrent apply fails with
+    "database is locked".
+    """
+    database = Database(
+        f"sqlite+aiosqlite:///{tmp_path / 'scan-busy.db'}", busy_timeout_ms=100
+    )
+    await database.create_all()
+    try:
+        media = tmp_path / "media"
+        base = media / "TV" / "Show" / "Season 01"
+        write(base / "Show - S01E01.mkv", b"v1", 1_700_000_000_001)
+        write(base / "Show - S01E02.mkv", b"v2", 1_700_000_000_002)
+        endpoint_id, library_id = await seed_library(database, media)
+
+        second_item = asyncio.Event()
+        release = asyncio.Event()
+        calls = {"count": 0}
+        original = ScanService._ensure_video_item
+
+        async def ensure_video_item(
+            self: ScanService, *args: object, **kwargs: object
+        ) -> MediaItem:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                second_item.set()
+                await release.wait()
+            return await original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(ScanService, "_ensure_video_item", ensure_video_item)
+
+        scan = asyncio.create_task(run_scan(database, library_id, endpoint_id))
+        await asyncio.wait_for(second_item.wait(), timeout=5)
+        try:
+            async with database.session_factory() as db:
+                await db.execute(text("UPDATE libraries SET name = name"))
+                await db.commit()
+        finally:
+            release.set()
+        await asyncio.wait_for(scan, timeout=10)
+    finally:
+        await database.dispose()

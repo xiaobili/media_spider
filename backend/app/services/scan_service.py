@@ -38,10 +38,10 @@ _STRUCTURAL_KINDS = frozenset(
     {ItemKind.TV.value, ItemKind.SEASON.value, ItemKind.EPISODE.value}
 )
 
-# SQLite allows one writer. Committing every N rows keeps a scan of a large
-# library from holding the write lock for seconds while other writers (for
-# example a changeset apply) wait on busy_timeout and fail with
-# "database is locked".
+# SQLite allows one writer. Committing every N rows (and before CPU-bound
+# parsing) keeps a scan of a large library from holding the write lock for
+# seconds while other writers (for example a changeset apply) wait on
+# busy_timeout and fail with "database is locked".
 _COMMIT_BATCH_SIZE = 200
 
 
@@ -217,6 +217,16 @@ class ScanService:
         if index % _COMMIT_BATCH_SIZE == 0:
             await self.db.commit()
 
+    async def _commit_before_parsing(self) -> None:
+        """End the previous item's write transaction before CPU-bound parsing.
+
+        Parsing does not touch the database, so holding SQLite's single writer
+        lock across it only blocks other writers (an apply, a session touch)
+        until their ``busy_timeout`` expires and they fail with
+        "database is locked".
+        """
+        await self.db.commit()
+
     async def _apply(
         self,
         library: Library,
@@ -275,6 +285,7 @@ class ScanService:
             await self._commit_if_due(index)
             if not scanned_file.is_video:
                 continue
+            await self._commit_before_parsing()
             parsed = parse(scanned_file.path)
             if parsed.ignored:
                 continue
@@ -302,6 +313,7 @@ class ScanService:
             if record is None:
                 continue
             if pair.old.role == "video" or pair.new.is_video:
+                await self._commit_before_parsing()
                 parsed = parse(pair.new.path)
                 merged_item = item_by_id.get(record.item_id)
                 if merged_item is not None and not parsed.ignored:
@@ -341,6 +353,7 @@ class ScanService:
                 fresh_file = scanned_by_path.get(recorded.path)
                 if fresh_file is None:
                     continue
+                await self._commit_before_parsing()
                 parsed = parse(recorded.path)
                 if parsed.ignored:
                     continue
@@ -369,6 +382,7 @@ class ScanService:
                     unchanged_item, recorded.path, media_type, item_by_id
                 ):
                     continue
+                await self._commit_before_parsing()
                 parsed = parse(recorded.path)
                 if parsed.ignored:
                     continue

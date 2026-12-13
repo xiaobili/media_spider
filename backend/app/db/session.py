@@ -1,8 +1,11 @@
 """Async engine / session factory with SQLite PRAGMAs."""
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import Engine, event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -12,6 +15,34 @@ from sqlalchemy.ext.asyncio import (
 
 from app.db import models  # noqa: F401  (register mappers)
 from app.db.base import Base
+
+# Design policy: retry SQLITE_BUSY up to 3 times with 50/150/400ms backoff.
+# ``busy_timeout`` waits for the lock, but SQLite skips the busy handler in a
+# few cases (for example, promoting a read transaction to a write one when
+# another connection committed) and a long writer in another task can outlive
+# the timeout. Retried units must open a fresh transaction and be idempotent.
+BUSY_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.15, 0.4)
+
+
+def is_sqlite_busy(exc: BaseException) -> bool:
+    if not isinstance(exc, OperationalError):
+        return False
+    origin = str(exc.orig if exc.orig is not None else exc).lower()
+    return "database is locked" in origin or "database table is locked" in origin
+
+
+async def retry_on_sqlite_busy[T](action: Callable[[], Awaitable[T]]) -> T:
+    """Run one short DB unit again when SQLite reports its single writer busy."""
+    attempts = len(BUSY_RETRY_DELAYS) + 1
+    for attempt in range(attempts):
+        if attempt:
+            await asyncio.sleep(BUSY_RETRY_DELAYS[attempt - 1])
+        try:
+            return await action()
+        except OperationalError as exc:
+            if attempt == attempts - 1 or not is_sqlite_busy(exc):
+                raise
+    raise AssertionError("unreachable")
 
 
 def install_sqlite_pragmas(sync_engine: Engine, busy_timeout_ms: int) -> None:

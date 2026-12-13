@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from app.adapters.base import close_adapter
 from app.core.config import Settings
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
-from app.db.session import Database
+from app.db.session import Database, retry_on_sqlite_busy
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
 from app.services import emby_service, notification_service
 from app.services.backup_service import BackupStore
@@ -108,12 +108,11 @@ class ApplyManager:
             await self._fail(changeset_id, exc)
 
     async def _fail(self, changeset_id: str, exc: Exception) -> None:
-        transitioned = False
-        try:
+        async def persist() -> bool:
             async with self.database.session_factory() as db:
                 changeset = await db.get(ChangeSet, changeset_id)
                 if changeset is None or changeset.status != "applying":
-                    return
+                    return False
                 pending = await db.scalar(
                     select(func.count())
                     .select_from(ChangeOp)
@@ -140,7 +139,11 @@ class ApplyManager:
                     payload.pop("action", None)
                     operation.payload_json = payload
                 await db.commit()
-                transitioned = True
+                return True
+
+        transitioned = False
+        try:
+            transitioned = await retry_on_sqlite_busy(persist)
         except Exception:
             logger.exception(
                 "failed to persist execution failure",

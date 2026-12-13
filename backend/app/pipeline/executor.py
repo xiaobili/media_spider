@@ -26,7 +26,7 @@ from app.adapters.base import (
 )
 from app.core.time import utc_now_iso
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
-from app.db.session import Database
+from app.db.session import Database, retry_on_sqlite_busy
 from app.domain.enums import ItemKind, OpKind, OpStatus
 from app.pipeline import strm as strm_gen
 from app.pipeline.parser import season_dir_index
@@ -490,57 +490,68 @@ class ChangesetExecutor:
         raise ExecutionError(f"不支持的反向操作: {kind}")
 
     async def _mark_undone(self, operation_id: str) -> None:
-        async with self.database.session_factory() as db:
-            operation = await db.get(ChangeOp, operation_id)
-            if operation is None:
-                return
-            operation.status = OpStatus.PENDING.value
-            operation.inverse_json = None
-            operation.applied_at = None
-            operation.error = None
-            payload = dict(operation.payload_json or {})
-            payload.pop("action", None)
-            operation.payload_json = payload
-            await self._update_db_paths(db, operation, forward=False)
-            await db.commit()
+        async def store() -> None:
+            async with self.database.session_factory() as db:
+                operation = await db.get(ChangeOp, operation_id)
+                if operation is None:
+                    return
+                operation.status = OpStatus.PENDING.value
+                operation.inverse_json = None
+                operation.applied_at = None
+                operation.error = None
+                payload = dict(operation.payload_json or {})
+                payload.pop("action", None)
+                operation.payload_json = payload
+                await self._update_db_paths(db, operation, forward=False)
+                await db.commit()
+
+        await retry_on_sqlite_busy(store)
 
     async def _mark_undo_failed(self, operation_id: str, error: str) -> None:
-        async with self.database.session_factory() as db:
-            operation = await db.get(ChangeOp, operation_id)
-            if operation is None:
-                return
-            operation.status = OpStatus.APPLIED.value
-            operation.error = f"撤销失败: {error}"
-            payload = dict(operation.payload_json or {})
-            payload.pop("action", None)
-            operation.payload_json = payload
-            await db.commit()
+        async def store() -> None:
+            async with self.database.session_factory() as db:
+                operation = await db.get(ChangeOp, operation_id)
+                if operation is None:
+                    return
+                operation.status = OpStatus.APPLIED.value
+                operation.error = f"撤销失败: {error}"
+                payload = dict(operation.payload_json or {})
+                payload.pop("action", None)
+                operation.payload_json = payload
+                await db.commit()
+
+        await retry_on_sqlite_busy(store)
 
     async def _finalize_undo(self, changeset_id: str) -> None:
-        async with self.database.session_factory() as db:
-            changeset = await db.get(ChangeSet, changeset_id)
-            if changeset is None:
-                return
-            operations = list(
-                await db.scalars(
-                    select(ChangeOp).where(ChangeOp.changeset_id == changeset_id)
+        async def store() -> None:
+            async with self.database.session_factory() as db:
+                changeset = await db.get(ChangeSet, changeset_id)
+                if changeset is None:
+                    return
+                operations = list(
+                    await db.scalars(
+                        select(ChangeOp).where(ChangeOp.changeset_id == changeset_id)
+                    )
                 )
-            )
-            applied = [op for op in operations if op.status == OpStatus.APPLIED.value]
-            has_failed = any(
-                op.status == OpStatus.FAILED.value for op in operations
-            )
-            if not applied and not has_failed:
-                changeset.status = "undone"
-            else:
-                changeset.status = "partially_applied"
-            stats = dict(changeset.stats_json or {})
-            stats["selected"] = sum(
-                1 for op in operations if op.status == OpStatus.PENDING.value
-            )
-            changeset.stats_json = stats
-            changeset.undone_at = utc_now_iso()
-            await db.commit()
+                applied = [
+                    op for op in operations if op.status == OpStatus.APPLIED.value
+                ]
+                has_failed = any(
+                    op.status == OpStatus.FAILED.value for op in operations
+                )
+                if not applied and not has_failed:
+                    changeset.status = "undone"
+                else:
+                    changeset.status = "partially_applied"
+                stats = dict(changeset.stats_json or {})
+                stats["selected"] = sum(
+                    1 for op in operations if op.status == OpStatus.PENDING.value
+                )
+                changeset.stats_json = stats
+                changeset.undone_at = utc_now_iso()
+                await db.commit()
+
+        await retry_on_sqlite_busy(store)
 
     async def _run_mkdir_phase(
         self,
@@ -613,7 +624,7 @@ class ChangesetExecutor:
         operation.status = OpStatus.RUNNING.value
         operation.error = None
         operation.payload_json = payload
-        await self._commit_operation(operation)
+        await retry_on_sqlite_busy(lambda: self._commit_operation(operation))
 
         try:
             result = await self._execute_apply(operation)
@@ -789,33 +800,39 @@ class ChangesetExecutor:
     async def _mark_applied(
         self, operation_id: str, result: ApplyResult
     ) -> None:
-        async with self.database.session_factory() as db:
-            operation = await db.get(ChangeOp, operation_id)
-            if operation is None:
-                return
-            operation.status = OpStatus.APPLIED.value
-            operation.inverse_json = result.inverse
-            operation.applied_at = utc_now_iso()
-            operation.error = None
-            payload = dict(operation.payload_json or {})
-            payload.pop("action", None)
-            if result.payload_updates:
-                payload.update(result.payload_updates)
-            operation.payload_json = payload
-            await self._update_db_paths(db, operation, forward=True)
-            await db.commit()
+        async def store() -> None:
+            async with self.database.session_factory() as db:
+                operation = await db.get(ChangeOp, operation_id)
+                if operation is None:
+                    return
+                operation.status = OpStatus.APPLIED.value
+                operation.inverse_json = result.inverse
+                operation.applied_at = utc_now_iso()
+                operation.error = None
+                payload = dict(operation.payload_json or {})
+                payload.pop("action", None)
+                if result.payload_updates:
+                    payload.update(result.payload_updates)
+                operation.payload_json = payload
+                await self._update_db_paths(db, operation, forward=True)
+                await db.commit()
+
+        await retry_on_sqlite_busy(store)
 
     async def _mark_failed(self, operation_id: str, error: str) -> None:
-        async with self.database.session_factory() as db:
-            operation = await db.get(ChangeOp, operation_id)
-            if operation is None:
-                return
-            operation.status = OpStatus.FAILED.value
-            operation.error = error
-            payload = dict(operation.payload_json or {})
-            payload.pop("action", None)
-            operation.payload_json = payload
-            await db.commit()
+        async def store() -> None:
+            async with self.database.session_factory() as db:
+                operation = await db.get(ChangeOp, operation_id)
+                if operation is None:
+                    return
+                operation.status = OpStatus.FAILED.value
+                operation.error = error
+                payload = dict(operation.payload_json or {})
+                payload.pop("action", None)
+                operation.payload_json = payload
+                await db.commit()
+
+        await retry_on_sqlite_busy(store)
 
     async def _update_db_paths(
         self, db: Any, operation: ChangeOp, *, forward: bool
@@ -884,39 +901,46 @@ class ChangesetExecutor:
             top.source_path = show_dir
 
     async def _finalize_apply(self, changeset_id: str) -> None:
-        async with self.database.session_factory() as db:
-            changeset = await db.get(ChangeSet, changeset_id)
-            if changeset is None:
-                return
-            operations = list(
-                await db.scalars(
-                    select(ChangeOp).where(ChangeOp.changeset_id == changeset_id)
+        async def store() -> None:
+            async with self.database.session_factory() as db:
+                changeset = await db.get(ChangeSet, changeset_id)
+                if changeset is None:
+                    return
+                operations = list(
+                    await db.scalars(
+                        select(ChangeOp).where(ChangeOp.changeset_id == changeset_id)
+                    )
                 )
-            )
-            applied = sum(
-                1 for op in operations if op.status == OpStatus.APPLIED.value
-            )
-            failed = sum(1 for op in operations if op.status == OpStatus.FAILED.value)
-            waiting = sum(
-                1
-                for op in operations
-                if op.status in (OpStatus.PENDING.value, OpStatus.RUNNING.value)
-            )
-            if failed:
-                changeset.status = (
-                    "failed" if applied == 0 and waiting == 0 else "partially_applied"
+                applied = sum(
+                    1 for op in operations if op.status == OpStatus.APPLIED.value
                 )
-            elif waiting:
-                changeset.status = "partially_applied"
-            else:
-                changeset.status = "applied"
-            stats = dict(changeset.stats_json or {})
-            stats["selected"] = sum(
-                1 for op in operations if op.status == OpStatus.PENDING.value
-            )
-            changeset.stats_json = stats
-            changeset.applied_at = utc_now_iso()
-            await db.commit()
+                failed = sum(
+                    1 for op in operations if op.status == OpStatus.FAILED.value
+                )
+                waiting = sum(
+                    1
+                    for op in operations
+                    if op.status in (OpStatus.PENDING.value, OpStatus.RUNNING.value)
+                )
+                if failed:
+                    changeset.status = (
+                        "failed"
+                        if applied == 0 and waiting == 0
+                        else "partially_applied"
+                    )
+                elif waiting:
+                    changeset.status = "partially_applied"
+                else:
+                    changeset.status = "applied"
+                stats = dict(changeset.stats_json or {})
+                stats["selected"] = sum(
+                    1 for op in operations if op.status == OpStatus.PENDING.value
+                )
+                changeset.stats_json = stats
+                changeset.applied_at = utc_now_iso()
+                await db.commit()
+
+        await retry_on_sqlite_busy(store)
 
     async def _get_operation(self, operation_id: str) -> ChangeOp | None:
         async with self.database.session_factory() as db:

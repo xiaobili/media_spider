@@ -18,7 +18,7 @@ from app.db.session import Database
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
 from app.services.backup_service import BackupStore
 from app.services.changeset_service import create_changeset, get_operations
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 
 @pytest.fixture
@@ -609,3 +609,53 @@ async def test_recover_interrupted_changesets(
     assert "action" not in apply_op.payload_json
     assert undo_op is not None and undo_op.status == "applied"
     assert undo_op.error == "撤销被中断，可重试"
+
+
+async def test_apply_waits_out_another_writer_holding_the_lock(
+    tmp_path: Path,
+) -> None:
+    """Apply must retry its short writes while another task holds the writer lock.
+
+    SQLite has a single writer. A scan batch or another apply can keep the lock
+    slightly longer than this connection's ``busy_timeout``; the operation
+    bookkeeping write must be retried instead of failing the change set with
+    "database is locked".
+    """
+    database = Database(
+        f"sqlite+aiosqlite:///{tmp_path / 'busy.db'}", busy_timeout_ms=50
+    )
+    await database.create_all()
+    release = asyncio.Event()
+    try:
+        media = tmp_path / "media"
+        write(media / "Movies" / "泥面人" / "old.mkv")
+        library_id = await seed(database, media)
+        await add_movie(database, library_id, name="泥面人", file_path="/泥面人/old.mkv")
+        changeset_id = await plan(database, library_id)
+        executor = await make_executor(database, library_id, tmp_path / "backups")
+
+        lock_held = asyncio.Event()
+
+        async def hold_lock() -> None:
+            async with database.session_factory() as blocker:
+                await blocker.execute(text("UPDATE libraries SET name = name"))
+                lock_held.set()
+                await release.wait()
+                await blocker.commit()
+
+        blocker = asyncio.create_task(hold_lock())
+        await asyncio.wait_for(lock_held.wait(), timeout=5)
+        try:
+            apply_task = asyncio.create_task(executor.apply(changeset_id))
+            await asyncio.sleep(0.2)
+            release.set()
+            await asyncio.wait_for(apply_task, timeout=10)
+        finally:
+            release.set()
+        await asyncio.wait_for(blocker, timeout=5)
+
+        async with database.session_factory() as db:
+            operations = await get_operations(db, changeset_id)
+        assert all(op.status == "applied" for op in operations)
+    finally:
+        await database.dispose()
