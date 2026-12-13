@@ -2238,14 +2238,18 @@ class PlaybackUrlResolver(Protocol):
 
 - 配置：地址、API Key（加密）、库映射（库名 + 可选 ItemId）、可选路径前缀映射。
 - 应用成功后在后台刷新；失败只记录告警，不影响应用结果。按以下顺序选择：
-  1. `POST /Library/Media/Updated`：把本次应用的 rename/move/upload/write_text
-     折算为 Jellyfin 可见的本地绝对路径并上报。rename/move 报告源路径
-     `Deleted`、目标路径 `Created`；upload/write_text 报告 `Modified`。
-     OpenList 逻辑路径无法被 Jellyfin 访问，自动跳过；`mkdir` 不产生条目。
-  2. 无路径可上报时，`POST /Items/{ItemId}/Refresh`。ItemId 取配置值；未配置
-     时按 `emby_library` 从 `GET /Library/VirtualFolders` 解析。请求显式携带
-     `metadataRefreshMode=Default&imageRefreshMode=Default`（服务端默认
-     `None`，不会真正刷新元数据/图片）。
+  1. `POST /Items/{ItemId}/Refresh`：立即排入 Jellyfin 的高优先级刷新队列并返回，
+     等价于 Web UI 的「刷新元数据 → 扫描新的和有修改的文件」。ItemId 取配置值；
+     未配置时按 `emby_library` 从 `GET /Library/VirtualFolders` 解析。请求显式
+     携带 `metadataRefreshMode=Default&imageRefreshMode=Default&Recursive=true`
+     （服务端默认 `None`，不会真正刷新元数据/图片）。库根 ItemId 会在后台
+     `ValidateChildren`，刷新元数据并发现新增 / 修改的文件。
+  2. 无法定位 ItemId 时，`POST /Library/Media/Updated`：把本次应用的
+     rename/move/upload/write_text 折算为 Jellyfin 可见的本地绝对路径并上报。
+     rename/move 报告源路径 `Deleted`、目标路径 `Created`；upload/write_text
+     报告 `Modified`。OpenList 逻辑路径无法被 Jellyfin 访问，自动跳过；
+     `mkdir` 不产生条目。注意该接口走 Jellyfin 实时监控链路，会等待
+     `LibraryMonitorDelay`（默认 60 秒）后才处理，适合轻量兜底而非即时刷新。
   3. 仍无法定位库时，`POST /Library/Refresh` 全库扫描。
 - 路径前缀映射（`path_mappings`）：把本服务看到的路径前缀替换为 Jellyfin
   挂载的路径前缀，用于 Docker 等两边挂载点不同的部署；按最长前缀匹配。
@@ -2363,8 +2367,9 @@ class EndpointCapabilities:
 - 接口：`/System/Info`（连通性）、`/Library/Media/Updated`（路径级增量刷新）、
   `/Items/{ItemId}/Refresh`（定向刷新）、`/Library/Refresh`（全库兜底）、
   `/Library/VirtualFolders`（按库名解析 ItemId）。
-- 定向刷新显式传 `metadataRefreshMode=Default&imageRefreshMode=Default`；
-  API 默认 `None` 不会真正刷新。
+- 定向刷新显式传
+  `metadataRefreshMode=Default&imageRefreshMode=Default&Recursive=true`，与 Web UI
+  的「扫描新的和有修改的文件」一致；API 默认 `None` 不会真正刷新。
 - 超时短；失败只记日志。
 - 不参与识别或计划。
 

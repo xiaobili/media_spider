@@ -6,7 +6,8 @@ The client follows the Jellyfin OpenAPI contract:
   changed, so the server can process those paths without a full library scan.
 - ``POST /Items/{itemId}/Refresh`` refreshes one item. Its ``*RefreshMode``
   parameters default to ``None`` server-side, so we always ask for ``Default``
-  metadata *and* image refreshes to make the call effective.
+  metadata *and* image refreshes with ``Recursive=true``, mirroring the web
+  UI's "scan new and updated files" action.
 - ``GET /Library/VirtualFolders`` resolves a configured library name to its
   ``ItemId``, removing the need to paste an ItemId into settings.
 """
@@ -69,16 +70,24 @@ class EmbyClient:
         *,
         metadata_refresh_mode: str = "Default",
         image_refresh_mode: str = "Default",
+        recursive: bool = True,
         replace_all_metadata: bool = False,
         replace_all_images: bool = False,
         regenerate_trickplay: bool = False,
     ) -> None:
-        """Refresh one item; ``Default`` modes make the request effective."""
+        """Refresh one item, mirroring Jellyfin's "scan new/updated files".
+
+        Jellyfin web sends ``Recursive=true`` with ``Default`` metadata and image
+        modes for its "Scan for new and updated files" action. On a library
+        root this refreshes metadata and validates its children, which is what
+        discovers new and modified files.
+        """
         await self._post(
             f"/Items/{quote(item_id, safe='')}/Refresh",
             params={
                 "metadataRefreshMode": metadata_refresh_mode,
                 "imageRefreshMode": image_refresh_mode,
+                "Recursive": _bool(recursive),
                 "replaceAllMetadata": _bool(replace_all_metadata),
                 "replaceAllImages": _bool(replace_all_images),
                 "regenerateTrickplay": _bool(regenerate_trickplay),

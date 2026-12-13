@@ -110,7 +110,7 @@ async function test(): Promise<void> {
       <div>
         <h2 class="text-lg font-semibold">Emby / Jellyfin</h2>
         <p class="text-xs text-base-content/40">
-          应用成功后按实际变更的文件通知 Jellyfin 增量刷新；无法确定路径时才回退到媒体库刷新。失败只记录告警，不影响应用结果。
+          应用成功后对剧集所在媒体库执行「扫描新的和有修改的文件」；无法定位库时上报变更路径，最后才全库扫描。失败只记录告警，不影响应用结果。
         </p>
       </div>
       <button class="btn btn-primary btn-sm" type="button" :disabled="pending" @click="save">

@@ -494,8 +494,8 @@ Override（按 Library + 指纹）
 
 - 配置 Emby 地址、API Key、媒体库映射（库名 + 可选 ItemId）、可选路径前缀映射。
 - 应用成功后按以下顺序刷新，失败不影响应用结果，只记录告警：
-  - `POST /Library/Media/Updated` 上报本次变更的本地绝对路径（增量，优先）
-  - `POST /Items/{ItemId}/Refresh`（无路径可上报时定向刷新；ItemId 可按库名自动解析）
+  - `POST /Items/{ItemId}/Refresh`（可定位时立即排入刷新队列；ItemId 可按库名自动解析；参数与 Web UI 的「扫描新的和有修改的文件」一致）
+  - `POST /Library/Media/Updated` 上报本次变更的本地绝对路径（无法定位 ItemId 时轻量兜底）
   - `POST /Library/Refresh`（无法定位库时全库兜底）
 - 验证（v1.0）：拉取 Emby 对应库的条目，与预期条目做比对，报告缺失 / 命名异常。
 - 失败不影响应用结果，只记录告警。

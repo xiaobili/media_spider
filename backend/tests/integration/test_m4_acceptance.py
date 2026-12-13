@@ -7,7 +7,6 @@ operations to source, mirror and STRM endpoints; the STRM holds a signed
 Emby refresh fires after apply and its failure never changes the apply result.
 """
 
-import json
 import os
 from pathlib import Path
 
@@ -196,6 +195,9 @@ async def test_metadata_strm_and_emby_end_to_end(
     poster_route = respx.get(POSTER_URL).mock(
         return_value=httpx.Response(200, content=PNG_BYTES, headers={"content-type": "image/png"})
     )
+    item_route = respx.post(f"{EMBY_BASE}/Items/item_9/Refresh").mock(
+        return_value=httpx.Response(204)
+    )
     media_route = respx.post(f"{EMBY_BASE}/Library/Media/Updated").mock(
         return_value=httpx.Response(204)
     )
@@ -232,14 +234,10 @@ async def test_metadata_strm_and_emby_end_to_end(
 
     # Source and mirror share the same poster URL; one apply run downloads it once.
     assert poster_route.call_count == 1
-    assert media_route.called
-    reported = {
-        update["Path"]
-        for update in json.loads(media_route.calls[0].request.content)["Updates"]
-    }
-    assert str(source_dir / "movie.nfo") in reported
-    assert str(mirror_dir / "movie.nfo") in reported
-    assert str(strm_path) in reported
+    # A mapped ItemId refreshes immediately; path reporting is the fallback
+    # because Jellyfin's realtime monitor debounces it by LibraryMonitorDelay.
+    assert item_route.called
+    assert not media_route.called
 
     async with database.session_factory() as db:
         stored = await db.get(ChangeSet, changeset_id)

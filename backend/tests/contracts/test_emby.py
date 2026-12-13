@@ -116,6 +116,10 @@ async def test_refresh_item_uses_token_header_and_item_route() -> None:
     # ``None`` modes (the API default) do not refresh metadata or images.
     assert request.url.params["metadataRefreshMode"] == "Default"
     assert request.url.params["imageRefreshMode"] == "Default"
+    # Matches the web UI's "scan new and updated files" action.
+    assert request.url.params["Recursive"] == "true"
+    assert request.url.params["replaceAllMetadata"] == "false"
+    assert request.url.params["replaceAllImages"] == "false"
 
 
 @respx.mock
@@ -252,6 +256,55 @@ async def test_apply_reports_changed_paths_instead_of_full_scan(
         str(media / "Movies/A (2020)/movie.nfo"): "Modified",
         str(media / "Movies/A (2020)/folder.jpg"): "Modified",
     }
+
+
+@respx.mock
+async def test_apply_refreshes_library_scanning_new_and_modified_files(
+    database: Database, tmp_path: Path
+) -> None:
+    """The mapped library gets the UI's "scan new and updated files" refresh.
+
+    That request queues immediately, unlike ``/Library/Media/Updated`` which
+    waits for Jellyfin's ``LibraryMonitorDelay`` (60s by default).
+    """
+    library_id, changeset_id, _media = await seed_apply_context(
+        database,
+        tmp_path,
+        [{"kind": "write_text", "target_path": "/A (2020)/movie.nfo"}],
+    )
+    await seed_config(
+        database,
+        mappings=[
+            {
+                "library_id": library_id,
+                "emby_library": "Movies",
+                "emby_item_id": "item_9",
+            }
+        ],
+    )
+    item_route = respx.post(f"{BASE}/Items/item_9/Refresh").mock(
+        return_value=httpx.Response(204)
+    )
+    updated_route = respx.post(f"{BASE}/Library/Media/Updated").mock(
+        return_value=httpx.Response(204)
+    )
+    library_route = respx.post(f"{BASE}/Library/Refresh").mock(
+        return_value=httpx.Response(204)
+    )
+
+    await emby_service.refresh_after_apply(
+        database, library_id, changeset_id=changeset_id
+    )
+
+    assert item_route.called
+    params = item_route.calls[0].request.url.params
+    assert params["metadataRefreshMode"] == "Default"
+    assert params["imageRefreshMode"] == "Default"
+    assert params["Recursive"] == "true"
+    assert params["replaceAllMetadata"] == "false"
+    assert params["replaceAllImages"] == "false"
+    assert not updated_route.called
+    assert not library_route.called
 
 
 @respx.mock

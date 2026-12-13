@@ -4,10 +4,11 @@ The API key is stored encrypted under the ``emby`` settings row. Refreshes are
 best-effort: any failure is logged as a warning and never reaches the apply
 result.
 
-After an apply, the service prefers reporting the exact files that changed to
-``/Library/Media/Updated``. Only when no Jellyfin-visible path can be derived
-does it fall back to an item refresh (resolved from the configured library
-name) or, last, a full library scan.
+After an apply, the service asks Jellyfin to refresh the mapped library root
+with its "scan new and updated files" semantics (``POST /Items/{id}/Refresh``
+with ``Default`` modes and ``Recursive=true``). That request queues immediately;
+the path-level ``/Library/Media/Updated`` feed and a full ``/Library/Refresh``
+are only fallbacks when no library can be located.
 """
 
 import logging
@@ -290,16 +291,6 @@ async def refresh_after_apply(
     try:
         async with database.session_factory() as db:
             config = await load_config(db)
-            updates = (
-                await collect_media_updates(
-                    db,
-                    library_id=library_id,
-                    changeset_id=changeset_id,
-                    path_mappings=config.path_mappings,
-                )
-                if changeset_id
-                else []
-            )
         secret = get_secret_key()
         api_key = (
             decrypt_api_key(SecretCipher(secret), config) if secret else None
@@ -308,17 +299,10 @@ async def refresh_after_apply(
             return
 
         async with EmbyClient(config.base_url, api_key) as client:
-            if updates:
-                await client.notify_media_updated(updates)
-                logger.info(
-                    "emby media updated",
-                    extra={
-                        "event": "emby.media_updated",
-                        "library_id": library_id,
-                        "updates": len(updates),
-                    },
-                )
-                return
+            # ``/Items/{id}/Refresh`` queues immediately. ``/Library/Media/
+            # Updated`` only feeds Jellyfin's realtime monitor and therefore
+            # waits for ``LibraryMonitorDelay`` (60s by default) before doing
+            # anything, so it is a fallback rather than the primary path.
             item_id = _mapping_item_id(config, library_id)
             if item_id is None:
                 item_id = await _resolve_virtual_folder_item_id(
@@ -334,12 +318,32 @@ async def refresh_after_apply(
                         "item_id": item_id,
                     },
                 )
-            else:
-                await client.refresh_library()
+                return
+            updates: list[MediaUpdate] = []
+            if changeset_id:
+                async with database.session_factory() as db:
+                    updates = await collect_media_updates(
+                        db,
+                        library_id=library_id,
+                        changeset_id=changeset_id,
+                        path_mappings=config.path_mappings,
+                    )
+            if updates:
+                await client.notify_media_updated(updates)
                 logger.info(
-                    "emby library refresh requested",
-                    extra={"event": "emby.library_refresh", "library_id": library_id},
+                    "emby media updated",
+                    extra={
+                        "event": "emby.media_updated",
+                        "library_id": library_id,
+                        "updates": len(updates),
+                    },
                 )
+                return
+            await client.refresh_library()
+            logger.info(
+                "emby library refresh requested",
+                extra={"event": "emby.library_refresh", "library_id": library_id},
+            )
     except Exception:
         logger.warning(
             "emby refresh failed",
