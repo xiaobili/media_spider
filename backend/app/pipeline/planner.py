@@ -1,7 +1,6 @@
 """Planner: turn identified items + naming template into atomic operations."""
 
 import asyncio
-import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -31,7 +30,6 @@ EXCLUDED_STATUSES = {"missing", "ignored", "rejected"}
 TOP_KINDS = {ItemKind.MOVIE.value, ItemKind.TV.value}
 PREFLIGHT_CONCURRENCY = 8
 DIR_LIST_PAGE_SIZE = 1000
-_DATEADDED = re.compile(r"<dateadded>.*?</dateadded>")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,18 +91,6 @@ def _stem(path: str) -> str:
 
 def _extension(path: str) -> str:
     return _split_extension(_basename(path))[1]
-
-
-def _same_written_content(existing: bytes, content: str) -> bool:
-    """Compare written text, ignoring the volatile NFO ``dateadded`` stamp."""
-    encoded = content.encode("utf-8")
-    if existing == encoded:
-        return True
-    try:
-        current = existing.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return _DATEADDED.sub("", current) == _DATEADDED.sub("", content)
 
 
 def _unavailable_error(exc: OSError | AppError) -> str:
@@ -1262,7 +1248,7 @@ class Planner:
                     )
                     if (
                         recorded_write is not None
-                        and _same_written_content(
+                        and nfo_gen.same_written_content(
                             recorded_write.content.encode(), content
                         )
                         and recorded_write.size is not None

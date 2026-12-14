@@ -150,3 +150,28 @@ def test_title_with_season_words_is_not_a_season_directory() -> None:
     parsed = parse_file("/Show/老友记 第一季 特辑/01.mkv", MediaType.TV)
 
     assert parsed.layout == Layout.TV_FLAT
+
+
+def test_parse_file_memoizes_guessit(monkeypatch) -> None:
+    import app.pipeline.parser as parser_module
+    from app.domain.enums import MediaType
+
+    calls = 0
+    original = parser_module._guess
+
+    def counting(text: str, media_type: MediaType):
+        nonlocal calls
+        calls += 1
+        return original(text, media_type)
+
+    monkeypatch.setattr(parser_module, "_guess", counting)
+    parse_file.cache_clear()
+    path = "/CacheTestShow/Season 01/CacheTestShow.S01E01.mkv"
+    try:
+        parse_file(path, MediaType.TV)
+        parse_file(path, MediaType.TV)
+        assert calls == 1
+        parse_file(path, MediaType.MOVIE)
+        assert calls == 2
+    finally:
+        parse_file.cache_clear()

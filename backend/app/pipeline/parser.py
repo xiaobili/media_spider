@@ -8,6 +8,7 @@ findings in ``docs/m0/guessit-*.md``.
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -369,7 +370,11 @@ def _title_from_year_or_quality(stem: str, info_title: str) -> str:
     return info_title
 
 
+@lru_cache(maxsize=32768)
 def parse_file(relative_path: str, media_type: MediaType) -> ParsedFile:
+    # Parsing is pure and guessit is CPU-heavy (~50ms per filename). Plans
+    # parse every leaf of the library, so without memoization each plan repeats
+    # the full parse and generation slows down linearly with library size.
     source_path = normalize_logical_path(relative_path)
     segments = _segments(source_path)
     if not segments:

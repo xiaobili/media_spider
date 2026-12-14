@@ -659,3 +659,49 @@ async def test_apply_waits_out_another_writer_holding_the_lock(
         assert all(op.status == "applied" for op in operations)
     finally:
         await database.dispose()
+
+
+async def test_write_text_dateadded_only_change_is_skipped(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    existing = (
+        '<?xml version="1.0" encoding="utf-8" standalone="yes"?>\n'
+        "<movie><title>泥面人</title><dateadded>2026-01-01 00:00:00</dateadded></movie>"
+    )
+    desired = existing.replace("2026-01-01 00:00:00", "2026-12-14 12:00:00")
+    write(media / "Movies" / "泥面人" / "movie.nfo", existing.encode("utf-8"))
+    library_id = await seed(database, media)
+    async with database.session_factory() as db:
+        changeset = ChangeSet(
+            library_id=library_id, status="planned", policy="review_all", stats_json={}
+        )
+        db.add(changeset)
+        await db.flush()
+        db.add(
+            ChangeOp(
+                changeset_id=changeset.id,
+                item_id=None,
+                kind="write_text",
+                role="nfo",
+                source_path=None,
+                target_path="/泥面人/movie.nfo",
+                payload_json={"content": desired},
+                status="pending",
+            )
+        )
+        await db.commit()
+        changeset_id = changeset.id
+
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    assert (media / "Movies" / "泥面人" / "movie.nfo").read_bytes() == existing.encode(
+        "utf-8"
+    )
+    async with database.session_factory() as db:
+        backup_count = await db.scalar(select(func.count()).select_from(Backup))
+        operations = await get_operations(db, changeset_id)
+    assert backup_count == 0
+    assert operations[0].status == "applied"
+    assert operations[0].inverse_json["kind"] == "none"

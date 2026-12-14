@@ -45,7 +45,7 @@ from app.core.errors import (
 )
 from app.core.paths import join_logical_path
 from app.db.models import Candidate, Library, MediaFile, MediaItem
-from app.domain.enums import ItemKind, MediaType, RunKind
+from app.domain.enums import ItemKind, ItemStatus, MediaType, RunKind
 from app.pipeline.scraper import Scraper
 from app.providers.base import CandidateData, ScrapeQuery
 from app.providers.registry import build_providers, close_providers
@@ -130,7 +130,12 @@ async def _counts_for_tops(
     if not tv_ids:
         return {}
     children = (
-        await db.scalars(select(MediaItem).where(MediaItem.parent_id.in_(tv_ids)))
+        await db.scalars(
+            select(MediaItem).where(
+                MediaItem.parent_id.in_(tv_ids),
+                MediaItem.status != ItemStatus.MISSING.value,
+            )
+        )
     ).all()
     seasons_by_parent: dict[str, list[MediaItem]] = {}
     episodes_by_parent: dict[str, list[MediaItem]] = {}
@@ -149,6 +154,7 @@ async def _counts_for_tops(
                 select(MediaItem).where(
                     MediaItem.parent_id.in_(season_ids),
                     MediaItem.kind == ItemKind.EPISODE.value,
+                    MediaItem.status != ItemStatus.MISSING.value,
                 )
             )
         ).all()
@@ -252,14 +258,20 @@ async def _detail(db: AsyncSession, item: MediaItem, library: Library) -> ItemDe
     children = (
         await db.scalars(
             select(MediaItem)
-            .where(MediaItem.parent_id == item.id)
+            .where(
+                MediaItem.parent_id == item.id,
+                MediaItem.status != ItemStatus.MISSING.value,
+            )
             .order_by(MediaItem.kind, MediaItem.season, MediaItem.episode_start)
         )
     ).all()
     files = (
         await db.scalars(
             select(MediaFile)
-            .where(MediaFile.item_id == item.id)
+            .where(
+                MediaFile.item_id == item.id,
+                MediaFile.missing_since.is_(None),
+            )
             .order_by(MediaFile.path)
         )
     ).all()

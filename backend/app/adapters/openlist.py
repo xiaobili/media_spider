@@ -10,6 +10,7 @@ import contextlib
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
@@ -120,6 +121,7 @@ class OpenListEndpoint:
         self._semaphore = asyncio.Semaphore(max(1, concurrency_limit))
         self._login_lock = asyncio.Lock()
         self._upload_mode: str | None = None
+        self._list_inflight: dict[str, asyncio.Task[set[str] | None]] = {}
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -704,7 +706,33 @@ class OpenListEndpoint:
     # ----------------------------------------------------------- consistency
 
     async def _list_names(self, path: str) -> set[str] | None:
+        """List a directory, coalescing concurrent refreshes of the same path.
+
+        ``_wait_visible`` polls get+list for every in-flight write. Without
+        coalescing, N concurrent writes into one directory trigger N full
+        refresh listings per poll round, multiplying provider load until it
+        throttles. Callers arriving while a refresh is in flight share it;
+        once it finishes the next poll starts a fresh request.
+        """
         normalized = self._path(path)
+        task = self._list_inflight.get(normalized)
+        if task is None or task.done():
+            task = asyncio.create_task(self._fetch_list_names(normalized))
+            self._list_inflight[normalized] = task
+            task.add_done_callback(
+                partial(self._clear_list_inflight, normalized)
+            )
+        return await asyncio.shield(task)
+
+    def _clear_list_inflight(
+        self, path: str, task: asyncio.Task[set[str] | None]
+    ) -> None:
+        if self._list_inflight.get(path) is task:
+            del self._list_inflight[path]
+        if not task.cancelled():
+            task.exception()
+
+    async def _fetch_list_names(self, normalized: str) -> set[str] | None:
         names: set[str] = set()
         page = 1
         per_page = 500

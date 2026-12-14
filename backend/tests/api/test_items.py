@@ -79,7 +79,13 @@ def _insert_item(
     return item_id
 
 
-def _insert_file(db_path, item_id: str, path: str, role: str = "video") -> str:
+def _insert_file(
+    db_path,
+    item_id: str,
+    path: str,
+    role: str = "video",
+    missing_since: str | None = None,
+) -> str:
     file_id = new_id("file_")
     now = utc_now_iso()
     connection = sqlite3.connect(db_path)
@@ -87,8 +93,8 @@ def _insert_file(db_path, item_id: str, path: str, role: str = "video") -> str:
         connection.execute(
             "INSERT INTO media_files (id, item_id, path, role, size, mtime_ms, hash, "
             "last_seen_at, missing_since, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 100, 1700000000000, NULL, ?, NULL, ?, ?)",
-            (file_id, item_id, path, role, now, now, now),
+            "VALUES (?, ?, ?, ?, 100, 1700000000000, NULL, ?, ?, ?, ?)",
+            (file_id, item_id, path, role, now, missing_since, now, now),
         )
         connection.commit()
     finally:
@@ -302,6 +308,43 @@ def test_item_detail_has_metadata_children_files_candidates(
     assert episode_body["display_path"] == "/TV/Show/Season 01/e01.mkv"
     assert len(episode_body["files"]) == 1
     assert episode_body["files"][0]["role"] == "video"
+
+
+def test_item_detail_excludes_missing_children_files_and_counts(
+    client: TestClient,
+    settings,
+    library: dict[str, str],
+    items: dict[str, str],
+) -> None:
+    _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/Season 01/e99.mkv",
+        parent_id=items["season"],
+        season=1,
+        episode=99,
+        status="missing",
+    )
+    _insert_file(
+        settings.db_path,
+        items["e1"],
+        "/Show/Season 01/e01.mkv.old",
+        missing_since=utc_now_iso(),
+    )
+
+    season = client.get(f"/api/items/{items['season']}")
+    show = client.get(f"/api/items/{items['show']}")
+    episode = client.get(f"/api/items/{items['e1']}")
+
+    assert season.status_code == 200
+    assert [child["id"] for child in season.json()["children"]] == [
+        items["e1"],
+        items["e2"],
+    ]
+    assert show.json()["episode_count"] == 2
+    assert len(episode.json()["files"]) == 1
+    assert episode.json()["files"][0]["missing_since"] is None
 
 
 def test_item_detail_reports_tv_counts(

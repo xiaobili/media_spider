@@ -11,6 +11,7 @@ Emby/Jellyfin discover canonical filenames (``folder.jpg`` etc.) directly. ``kod
 the earlier small subset for libraries that opt out.
 """
 
+import re
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -18,6 +19,19 @@ from typing import Any
 
 _XML_DECLARATION = '<?xml version="1.0" encoding="utf-8" standalone="yes"?>'
 _TVDB_EPISODE_GUIDE_KEY = "1D62F2F90030C444"
+_DATEADDED = re.compile(r"<dateadded>.*?</dateadded>")
+
+
+def same_written_content(existing: bytes, content: str) -> bool:
+    """Compare written text, ignoring the volatile NFO ``dateadded`` stamp."""
+    encoded = content.encode("utf-8")
+    if existing == encoded:
+        return True
+    try:
+        current = existing.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return _DATEADDED.sub("", current) == _DATEADDED.sub("", content)
 
 
 def _text(value: Any) -> str | None:

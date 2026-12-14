@@ -28,6 +28,7 @@ from app.core.time import utc_now_iso
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database, retry_on_sqlite_busy
 from app.domain.enums import ItemKind, OpKind, OpStatus
+from app.pipeline import nfo as nfo_gen
 from app.pipeline import strm as strm_gen
 from app.pipeline.parser import season_dir_index
 from app.services import playback_service
@@ -722,7 +723,7 @@ class ChangesetExecutor:
                 content = await self._direct_strm_content(payload)
             if existing is not None:
                 current = await adapter.read_bytes(target, BACKUP_LIMIT_BYTES)
-                if current == content.encode("utf-8"):
+                if nfo_gen.same_written_content(current, content):
                     return ApplyResult(
                         inverse={"kind": "none"},
                         payload_updates=self._written_target_state(existing),

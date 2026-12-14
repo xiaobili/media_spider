@@ -746,3 +746,35 @@ async def test_direct_playback_url_preserves_existing_signature() -> None:
         await client.aclose()
 
     assert url == "http://openlist/d/a.mkv?sign=already"
+
+
+async def test_list_names_coalesces_concurrent_refreshes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    client = httpx.AsyncClient()
+    adapter = make_adapter(client)
+    calls = 0
+    release = asyncio.Event()
+
+    async def fake_fetch(normalized: str) -> set[str] | None:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return {"a.mkv"}
+
+    monkeypatch.setattr(adapter, "_fetch_list_names", fake_fetch)
+    try:
+        tasks = [asyncio.create_task(adapter._list_names("/dir")) for _ in range(5)]
+        await asyncio.sleep(0.01)
+        assert calls == 1
+        release.set()
+        results = await asyncio.gather(*tasks)
+        assert results == [{"a.mkv"}] * 5
+        assert calls == 1
+
+        assert await adapter._list_names("/dir") == {"a.mkv"}
+        assert calls == 2
+    finally:
+        await client.aclose()
