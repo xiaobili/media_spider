@@ -381,6 +381,29 @@ async def test_snapshot_distinguishes_missing_from_unavailable(
     assert snapshot_with_unknown.exists(unknown_context, "/X") is None
 
 
+async def test_snapshot_exists_root_distinguishes_missing_and_unavailable(
+    database: Database,
+) -> None:
+    missing_adapter = CountingAdapter(missing={"/"})
+    unavailable_adapter = CountingAdapter(errors={"/": AppError("connection failed")})
+    endpoint = Endpoint(
+        id="ep-default", name="lib", kind="local", base_url="/media", root_path="/"
+    )
+    context = TargetContext("ep-default", "/")
+    async with database.session_factory() as db:
+        missing_snapshot = await DirectorySnapshot.preload(
+            EndpointResolver(db, endpoint, missing_adapter), {context: {"/"}}
+        )
+        unavailable_snapshot = await DirectorySnapshot.preload(
+            EndpointResolver(db, endpoint, unavailable_adapter), {context: {"/"}}
+        )
+
+    assert missing_snapshot.entries(context, "/") == ()
+    assert missing_snapshot.exists(context, "/") is False
+    assert unavailable_snapshot.entries(context, "/") is None
+    assert unavailable_snapshot.exists(context, "/") is None
+
+
 async def test_snapshot_paginates_until_total(database: Database) -> None:
     entries = [_entry(f"/TV/A/f{index}.mkv") for index in range(5)]
     adapter = CountingAdapter(directories={"/TV/A": entries}, max_page=2)
@@ -586,6 +609,62 @@ def test_ledger_rename_claims_reserved_target_placeholder() -> None:
         ledger.add(write_op(source_key, content="<a/>"))
     with pytest.raises(TargetConflictError):
         ledger.add(rename_op(key, source_path="/A/other.mkv", item_id="item-2"))
+
+
+def test_ledger_conflicts_when_content_discriminator_missing() -> None:
+    write_key = TargetKey("ep1", "/TV", "/A/write.nfo")
+    write_ledger = TargetLedger()
+    write_ledger.add(
+        OperationDraft(
+            kind="write_text",
+            item_id="item-a",
+            role="episode_nfo",
+            source_path=None,
+            target_path=write_key.path,
+            payload={"target": _target_context(write_key)},
+        )
+    )
+    with pytest.raises(TargetConflictError) as write_info:
+        write_ledger.add(
+            OperationDraft(
+                kind="write_text",
+                item_id="item-b",
+                role="episode_nfo",
+                source_path=None,
+                target_path=write_key.path,
+                payload={"target": _target_context(write_key)},
+            )
+        )
+    assert write_info.value.existing_item_id == "item-a"
+    assert len(write_ledger.operations()) == 1
+    assert write_ledger.skipped_noop == 0
+
+    upload_key = TargetKey("ep1", "/TV", "/A/poster.jpg")
+    upload_ledger = TargetLedger()
+    upload_ledger.add(
+        OperationDraft(
+            kind="upload",
+            item_id="item-a",
+            role="poster",
+            source_path=None,
+            target_path=upload_key.path,
+            payload={"target": _target_context(upload_key)},
+        )
+    )
+    with pytest.raises(TargetConflictError) as upload_info:
+        upload_ledger.add(
+            OperationDraft(
+                kind="upload",
+                item_id="item-b",
+                role="poster",
+                source_path=None,
+                target_path=upload_key.path,
+                payload={"target": _target_context(upload_key)},
+            )
+        )
+    assert upload_info.value.existing_item_id == "item-a"
+    assert len(upload_ledger.operations()) == 1
+    assert upload_ledger.skipped_noop == 0
 
 
 def test_ledger_supports_payload_json_operations() -> None:

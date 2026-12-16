@@ -33,7 +33,7 @@ class TargetConflictError(Exception):
 @dataclass(frozen=True, slots=True)
 class _Occupant:
     # None marks an exclusive occupancy (rename/move or explicit reserve).
-    merge_key: tuple[str, str | None] | None
+    merge_key: tuple[str, str] | None
     item_id: str | None
     placeholder: bool = False
 
@@ -132,7 +132,7 @@ class TargetLedger:
 
     def _merge_key(
         self, kind: str, payload: Mapping[str, Any], operation: Any
-    ) -> tuple[str, str | None] | None:
+    ) -> tuple[str, str] | None:
         if kind == OpKind.WRITE_TEXT.value:
             content = payload.get("content")
             if isinstance(content, str):
@@ -140,17 +140,16 @@ class TargetLedger:
             sha = getattr(operation, "content_sha256", None)
             if not isinstance(sha, str):
                 sha = payload.get("content_sha256")
-            return ("write_text", sha if isinstance(sha, str) else None)
+            if isinstance(sha, str) and sha:
+                return ("write_text", sha)
+            return None
         if kind == OpKind.UPLOAD.value:
             source_url = payload.get("source_url")
-            return (
-                "upload",
-                source_url if isinstance(source_url, str) else None,
-            )
-        if kind == OpKind.MKDIR.value:
-            return ("mkdir", None)
-        if kind in _MOVE_KINDS:
+            if isinstance(source_url, str) and source_url:
+                return ("upload", source_url)
             return None
+        if kind == OpKind.MKDIR.value:
+            return ("mkdir", "")
         return None
 
     def _raise_conflict(self, key: TargetKey, existing_item_id: str | None) -> None:

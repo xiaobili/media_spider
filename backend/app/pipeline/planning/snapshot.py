@@ -127,8 +127,11 @@ class DirectorySnapshot:
         normalized = normalize_logical_path(path)
         parent, name = _parent_and_name(normalized)
         if not name:
-            if (context, normalized) in self._entries:
-                return self._entries[(context, normalized)] is not None
+            own_key = (context, normalized)
+            if own_key in self._entries:
+                if self._entries[own_key] is None:
+                    return None
+                return own_key not in self._missing
             return None
         parent_key = (context, parent)
         if parent_key in self._entries:
