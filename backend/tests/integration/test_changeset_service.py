@@ -1,18 +1,25 @@
 import asyncio
-import os
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from app.core.errors import AppError, ErrorCode, PreflightError
-from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
+from app.db.models import (
+    ChangeOp,
+    ChangeSet,
+    Endpoint,
+    Library,
+    MediaFile,
+    MediaItem,
+    TargetArtifact,
+)
 from app.db.session import Database
 from app.domain.digests import canonical_text_digest
-from app.domain.target import TargetContext, TargetKey
 from app.pipeline.planning.preflight import PreflightService
 from app.services import changeset_service
-from app.services.artifact_service import record_artifact
 from sqlalchemy import func, select, text
+
+from tests.integration.execution_helpers import make_executor
 
 
 @pytest.fixture
@@ -407,42 +414,54 @@ async def test_generated_plan_reuses_artifacts_across_changesets(
     content = nfo_op.payload_json["content"]
     digest = canonical_text_digest(content)
     assert nfo_op.content_sha256 == digest
-    encoded = content.encode()
+
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(first_id)
+
     target_fs = media / "Movies" / nfo_op.target_path.lstrip("/")
-    target_fs.parent.mkdir(parents=True, exist_ok=True)
-    target_fs.write_bytes(encoded)
-    os.utime(target_fs, ns=(1_700_000_000_000 * 1_000_000,) * 2)
-
-    context = TargetContext(endpoint_id, "/Movies")
-    key = TargetKey.build(context, nfo_op.target_path)
+    assert target_fs.read_bytes() == content.encode()
     async with database.session_factory() as db:
-        await record_artifact(
-            db,
-            key=key,
-            content_sha256=digest,
-            source_url=None,
-            size=len(encoded),
-            mtime_ms=None,
-            op_id=nfo_op.id,
-            changeset_id=first_id,
+        artifact = await db.get(
+            TargetArtifact,
+            (endpoint_id, "/Movies", nfo_op.target_path),
         )
-        await db.commit()
+    assert artifact is not None
+    assert artifact.content_sha256 == digest
+    assert artifact.last_op_id == nfo_op.id
+    assert artifact.last_changeset_id == first_id
+    assert artifact.size == len(content.encode())
+    assert artifact.mtime_ms is not None
 
+    # A second item forces a new plan while the already-written NFO from the
+    # first changeset stays reusable through its recorded artifact.
+    write(media / "Movies" / "B" / "old.mkv")
+    await add_movie(database, library_id, name="B", file_path="/B/old.mkv")
     async with database.session_factory() as db:
         second = await changeset_service.create_changeset(
             db, library_id=library_id
         )
         second_ops = await changeset_service.get_operations(db, second.id)
+        artifact = await db.get(
+            TargetArtifact,
+            (endpoint_id, "/Movies", nfo_op.target_path),
+        )
 
-    nfo_ops = [op for op in second_ops if op.role == "movie_nfo"]
-    assert nfo_ops and all(op.status == "skipped" for op in nfo_ops)
+    reused_nfo = [
+        op
+        for op in second_ops
+        if op.role == "movie_nfo" and op.target_path == nfo_op.target_path
+    ]
+    assert reused_nfo and all(op.status == "skipped" for op in reused_nfo)
     assert all(
         op.status != "pending"
         for op in second_ops
-        if op.kind == "write_text"
+        if op.kind == "write_text" and op.target_path == nfo_op.target_path
     )
-    assert second.stats_json["skipped_noop"] >= 2
+    assert second.stats_json["skipped_noop"] >= 1
     assert any(op.status == "pending" for op in second_ops)
+    assert artifact is not None
+    assert artifact.last_op_id == nfo_op.id
+    assert artifact.last_changeset_id == first_id
 
 
 async def test_patch_rejects_conflicting_target_in_same_changeset(

@@ -119,9 +119,10 @@ async def test_write_text_to_mirror_endpoint(database: Database, tmp_path: Path)
         operations = await get_operations(db, changeset_id)
     assert operations[0].status == "applied"
     assert operations[0].inverse_json["kind"] == "delete"
-    assert operations[0].inverse_json["target"] == target_context(
-        mirror_id, "/Mirror/Movies"
-    )
+    assert operations[0].inverse_json["target"] == {
+        **target_context(mirror_id, "/Mirror/Movies"),
+        "path": "/泥面人 (2026)/movie.nfo",
+    }
 
 
 async def test_upload_poster_from_source_url(database: Database, tmp_path: Path) -> None:
@@ -168,9 +169,10 @@ async def test_upload_poster_from_source_url(database: Database, tmp_path: Path)
         operations = await get_operations(db, changeset_id)
     assert operations[0].status == "applied"
     assert operations[0].inverse_json["kind"] == "delete"
-    assert operations[0].inverse_json["target"] == target_context(
-        mirror_id, "/Mirror/Movies"
-    )
+    assert operations[0].inverse_json["target"] == {
+        **target_context(mirror_id, "/Mirror/Movies"),
+        "path": "/泥面人 (2026)/poster.jpg",
+    }
 
 
 async def test_upload_poster_retries_transient_download_error(
@@ -553,7 +555,15 @@ async def test_write_text_without_target_uses_library_endpoint(
         operations = await get_operations(db, changeset_id)
     assert operations[0].status == "applied"
     assert operations[0].inverse_json["kind"] == "delete"
-    assert "target" not in (operations[0].inverse_json or {})
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        endpoint_id = library.endpoint_id
+    assert operations[0].inverse_json["target"] == {
+        "endpoint_id": endpoint_id,
+        "root_path": "/Movies",
+        "path": "/泥面人 (2026)/movie.nfo",
+    }
 
 
 async def test_upload_with_local_path_still_works(
