@@ -184,42 +184,44 @@ async def retry_changeset(
             code=ErrorCode.CHANGESET_STATE_INVALID,
             message="当前变更单状态不允许重试",
         )
-    failed = list(
-        await db.scalars(
-            select(ChangeOp).where(
-                ChangeOp.changeset_id == changeset_id,
-                ChangeOp.status == OpStatus.FAILED.value,
-            )
-        )
-    )
-    op_ids: list[str] = []
-    for operation in failed:
-        payload = operation.payload_json or {}
-        if payload.get("enabled", True) is False:
-            continue
-        operation.status = OpStatus.PENDING.value
-        operation.error = None
-        op_ids.append(operation.id)
-    if not op_ids:
+    operations, graph = await _changeset_graph(db, changeset)
+    retryable = [
+        operation
+        for operation in operations
+        if operation.status == OpStatus.FAILED.value
+        and _operation_enabled(operation)
+    ]
+    if not retryable:
         raise AppError(
             code=ErrorCode.CHANGESET_STATE_INVALID,
             message="没有可重试的失败操作",
         )
+    retry_ids = [operation.id for operation in retryable]
+    # Validate the dependency closure as if the failed ops were pending again
+    # before mutating any persisted state.
+    effective = _apply_closure_ids(
+        operations,
+        graph,
+        retry_ids,
+        pending_ids=frozenset(retry_ids),
+    )
+    await _ensure_library_free(db, changeset.library_id, changeset.id)
+    for operation in retryable:
+        operation.status = OpStatus.PENDING.value
+        operation.error = None
 
     changeset.status = ChangeSetStatus.PLANNED.value
     changeset.applied_at = None
     changeset.undone_at = None
-    operations = await get_operations(db, changeset_id)
     stats = changeset.stats_json or {}
     changeset.stats_json = _stats(
         operations,
         items=int(stats.get("items", 0)),
         skipped_noop=int(stats.get("skipped_noop", 0)),
     )
-    await _ensure_library_free(db, changeset.library_id, changeset.id)
     changeset.status = ChangeSetStatus.APPLYING.value
     await db.commit()
-    return changeset, op_ids
+    return changeset, effective
 
 
 _apply_locks: WeakKeyDictionary[
@@ -694,6 +696,89 @@ def _selected_operation_ids(
     ]
 
 
+def _apply_closure_ids(
+    operations: Sequence[ChangeOp],
+    graph: OperationGraph,
+    selected: Sequence[str],
+    *,
+    pending_ids: frozenset[str] = frozenset(),
+) -> list[str]:
+    try:
+        closure = graph.expand_selection(selected, action="apply")
+    except DependencyError as exc:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message=str(exc) or "操作依赖无法满足",
+        ) from exc
+    by_id = {operation.id: operation for operation in operations}
+    effective: list[str] = []
+    for op_id in closure:
+        operation = by_id[op_id]
+        status = (
+            OpStatus.PENDING.value
+            if op_id in pending_ids
+            else operation.status
+        )
+        if status == OpStatus.PENDING.value:
+            effective.append(op_id)
+        elif status == OpStatus.APPLIED.value or (
+            status == OpStatus.SKIPPED.value and _operation_enabled(operation)
+        ):
+            continue
+        else:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message=f"依赖操作未就绪: {op_id} ({status})",
+                detail={"missing_dependency": op_id},
+            )
+    if not effective:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="没有可应用的操作",
+        )
+    return effective
+
+
+def _undo_closure_ids(
+    operations: Sequence[ChangeOp],
+    graph: OperationGraph,
+    selected: Sequence[str],
+) -> list[str]:
+    try:
+        closure = graph.expand_selection(selected, action="undo")
+    except DependencyError as exc:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message=str(exc) or "操作依赖无法满足",
+        ) from exc
+    by_id = {operation.id: operation for operation in operations}
+    effective: list[str] = []
+    satisfied = {
+        OpStatus.SKIPPED.value,
+        OpStatus.UNDONE.value,
+        OpStatus.FAILED.value,
+    }
+    for op_id in closure:
+        operation = by_id[op_id]
+        status = operation.status
+        if status == OpStatus.APPLIED.value:
+            effective.append(op_id)
+        elif status in satisfied:
+            continue
+        else:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message=f"依赖操作未就绪: {op_id} ({status})",
+                detail={"missing_dependency": op_id},
+            )
+    if not effective:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message="没有可撤销的操作",
+        )
+    return effective
+
+
 async def begin_apply(
     db: AsyncSession,
     *,
@@ -723,35 +808,7 @@ async def begin_apply(
                 code=ErrorCode.CHANGESET_STATE_INVALID,
                 message="没有可应用的操作",
             )
-        try:
-            closure = graph.expand_selection(selected, action="apply")
-        except DependencyError as exc:
-            raise AppError(
-                code=ErrorCode.CHANGESET_STATE_INVALID,
-                message=str(exc) or "操作依赖无法满足",
-            ) from exc
-        by_id = {operation.id: operation for operation in operations}
-        effective: list[str] = []
-        for op_id in closure:
-            operation = by_id[op_id]
-            status = operation.status
-            if status == OpStatus.PENDING.value:
-                effective.append(op_id)
-            elif status == OpStatus.APPLIED.value or (
-                status == OpStatus.SKIPPED.value and _operation_enabled(operation)
-            ):
-                continue
-            else:
-                raise AppError(
-                    code=ErrorCode.CHANGESET_STATE_INVALID,
-                    message=f"依赖操作未就绪: {op_id} ({status})",
-                    detail={"missing_dependency": op_id},
-                )
-        if not effective:
-            raise AppError(
-                code=ErrorCode.CHANGESET_STATE_INVALID,
-                message="没有可应用的操作",
-            )
+        effective = _apply_closure_ids(operations, graph, selected)
         changeset.status = ChangeSetStatus.APPLYING.value
         await db.commit()
     return changeset, effective
@@ -786,33 +843,7 @@ async def begin_undo(
                 code=ErrorCode.CHANGESET_STATE_INVALID,
                 message="没有可撤销的操作",
             )
-        try:
-            closure = graph.expand_selection(selected, action="undo")
-        except DependencyError as exc:
-            raise AppError(
-                code=ErrorCode.CHANGESET_STATE_INVALID,
-                message=str(exc) or "操作依赖无法满足",
-            ) from exc
-        by_id = {operation.id: operation for operation in operations}
-        effective: list[str] = []
-        for op_id in closure:
-            operation = by_id[op_id]
-            status = operation.status
-            if status == OpStatus.APPLIED.value:
-                effective.append(op_id)
-            elif status == OpStatus.SKIPPED.value:
-                continue
-            else:
-                raise AppError(
-                    code=ErrorCode.CHANGESET_STATE_INVALID,
-                    message=f"依赖操作未就绪: {op_id} ({status})",
-                    detail={"missing_dependency": op_id},
-                )
-        if not effective:
-            raise AppError(
-                code=ErrorCode.CHANGESET_STATE_INVALID,
-                message="没有可撤销的操作",
-            )
+        effective = _undo_closure_ids(operations, graph, selected)
         changeset.status = ChangeSetStatus.APPLYING.value
         await db.commit()
     return changeset, effective

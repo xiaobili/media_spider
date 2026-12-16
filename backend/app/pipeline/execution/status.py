@@ -45,6 +45,9 @@ def changeset_status_after_undo(operations: Sequence[Any]) -> str:
     """Compute the terminal changeset status after an undo pass."""
     applied = _count(operations, OpStatus.APPLIED)
     failed = _count(operations, OpStatus.FAILED)
-    if applied == 0 and failed == 0:
+    waiting = _count(operations, OpStatus.PENDING) + _count(
+        operations, OpStatus.RUNNING
+    )
+    if applied == 0 and failed == 0 and waiting == 0:
         return ChangeSetStatus.UNDONE.value
     return ChangeSetStatus.PARTIALLY_APPLIED.value

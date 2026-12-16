@@ -87,6 +87,119 @@ async def test_fail_with_pending_ops_marks_partially_applied(tmp_path) -> None:
         await database.dispose()
 
 
+async def test_fail_during_undo_restores_running_ops_to_applied(tmp_path) -> None:
+    from app.core.config import Settings
+    from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'manager-undo.db'}")
+    await database.create_all()
+    try:
+        async with database.session_factory() as db:
+            endpoint = Endpoint(
+                name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+            )
+            db.add(endpoint)
+            await db.flush()
+            library = Library(
+                name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+            )
+            db.add(library)
+            await db.flush()
+            changeset = ChangeSet(
+                library_id=library.id, status="applying", policy="auto", stats_json={}
+            )
+            db.add(changeset)
+            await db.flush()
+            operation = ChangeOp(
+                changeset_id=changeset.id,
+                kind="write_text",
+                target_path="/a.nfo",
+                payload_json={"gate": "review", "action": "undo"},
+                status="running",
+            )
+            db.add(operation)
+            await db.commit()
+            changeset_id = changeset.id
+            operation_id = operation.id
+
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="manager-secret", log_level="ERROR"),
+        )
+        await manager._fail(changeset_id, RuntimeError("boom"), action="undo")
+
+        async with database.session_factory() as db:
+            stored = await db.get(ChangeSet, changeset_id)
+            stored_op = await db.get(ChangeOp, operation_id)
+        assert stored is not None and stored.status == "partially_applied"
+        assert stored_op is not None
+        assert stored_op.status == "applied"
+        assert stored_op.error == "撤销失败: boom"
+        assert stored_op.payload_json is not None
+        assert "action" not in stored_op.payload_json
+    finally:
+        await database.dispose()
+
+
+async def test_fail_detects_undo_from_running_operation_payload(tmp_path) -> None:
+    from app.core.config import Settings
+    from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+    from sqlalchemy import select
+
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'manager-undo-detect.db'}")
+    await database.create_all()
+    try:
+        async with database.session_factory() as db:
+            endpoint = Endpoint(
+                name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+            )
+            db.add(endpoint)
+            await db.flush()
+            library = Library(
+                name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+            )
+            db.add(library)
+            await db.flush()
+            changeset = ChangeSet(
+                library_id=library.id, status="applying", policy="auto", stats_json={}
+            )
+            db.add(changeset)
+            await db.flush()
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    kind="write_text",
+                    target_path="/a.nfo",
+                    payload_json={"gate": "review", "action": "undo"},
+                    status="running",
+                )
+            )
+            await db.commit()
+            changeset_id = changeset.id
+
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="manager-secret", log_level="ERROR"),
+        )
+        await manager._fail(changeset_id, RuntimeError("boom"))
+
+        async with database.session_factory() as db:
+            [stored_op] = list(
+                await db.scalars(
+                    select(ChangeOp).where(ChangeOp.changeset_id == changeset_id)
+                )
+            )
+        assert stored_op.status == "applied"
+        assert stored_op.error == "撤销失败: boom"
+        assert "action" not in (stored_op.payload_json or {})
+    finally:
+        await database.dispose()
+
+
 async def test_start_apply_waits_for_inflight_task(
     tmp_path, monkeypatch
 ) -> None:

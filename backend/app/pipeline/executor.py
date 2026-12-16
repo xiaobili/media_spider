@@ -133,9 +133,13 @@ class UndoOutcome:
     move_to: TargetKey | None = None
     restore_key: TargetKey | None = None
     restored_sha256: str | None = None
-    source_url: str | None = None
     restored_size: int | None = None
     restored_mtime_ms: int | None = None
+
+
+def _operation_enabled(operation: ChangeOp) -> bool:
+    payload = operation.payload_json or {}
+    return payload.get("enabled", True) is not False
 
 
 def _dirname(path: str) -> str:
@@ -457,8 +461,9 @@ class ChangesetExecutor:
                 blocked = [
                     predecessor
                     for predecessor in predecessors
-                    if statuses.get(predecessor)
-                    not in (OpStatus.APPLIED.value, OpStatus.SKIPPED.value)
+                    if not self._predecessor_satisfied(
+                        predecessor, statuses, operations_by_id
+                    )
                 ]
                 if blocked:
                     await self._mark_failed(
@@ -476,6 +481,20 @@ class ChangesetExecutor:
                         for op_id in runnable
                     )
                 )
+
+    @staticmethod
+    def _predecessor_satisfied(
+        predecessor: str,
+        statuses: dict[str, str],
+        operations_by_id: dict[str, ChangeOp],
+    ) -> bool:
+        status = statuses.get(predecessor)
+        if status == OpStatus.APPLIED.value:
+            return True
+        if status != OpStatus.SKIPPED.value:
+            return False
+        operation = operations_by_id.get(predecessor)
+        return operation is not None and _operation_enabled(operation)
 
     @staticmethod
     def _dependency_error(
@@ -835,10 +854,6 @@ class ChangesetExecutor:
         if hashlib.sha256(backup_bytes).hexdigest() != inverse.backup_sha256:
             raise ExecutionError("备份文件已损坏")
         restored_sha256 = _restored_content_digest(operation.kind, backup_bytes)
-        source_url: str | None = None
-        if operation.kind == OpKind.UPLOAD.value:
-            raw_url = (operation.payload_json or {}).get("source_url")
-            source_url = raw_url if isinstance(raw_url, str) and raw_url else None
         adapter, adapter_path, _ = await self._resolve_location(
             self._location_context(inverse.target), inverse.target.path
         )
@@ -847,7 +862,6 @@ class ChangesetExecutor:
         return UndoOutcome(
             restore_key=self._location_key(inverse.target),
             restored_sha256=restored_sha256,
-            source_url=source_url,
             restored_size=written.size if written is not None else None,
             restored_mtime_ms=(
                 written.mtime_ms if written is not None else None
@@ -883,7 +897,7 @@ class ChangesetExecutor:
                         db,
                         key=outcome.restore_key,
                         content_sha256=outcome.restored_sha256,
-                        source_url=outcome.source_url,
+                        source_url=None,
                         size=outcome.restored_size,
                         mtime_ms=outcome.restored_mtime_ms,
                         op_id=operation.id,

@@ -1286,6 +1286,49 @@ async def test_skipped_mkdir_does_not_block_dependent_write(
     assert changeset is not None and changeset.status == "applied"
 
 
+async def test_disabled_skipped_mkdir_blocks_dependent_write(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    (media / "Movies" / "A").mkdir(parents=True)
+    library_id = await seed(database, media)
+    context, _ = await library_context(database, library_id)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "mkdir",
+                "target_path": "/A",
+                "payload": {"target": context, "enabled": False},
+                "status": "skipped",
+            },
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/A/movie.nfo",
+                "payload": {
+                    "target": context,
+                    "content": "<movie/>",
+                    "content_sha256": canonical_text_digest("<movie/>"),
+                },
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    assert not (media / "Movies" / "A" / "movie.nfo").exists()
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+        changeset = await db.get(ChangeSet, changeset_id)
+    by_kind = {op.kind: op for op in operations}
+    assert by_kind["mkdir"].status == "skipped"
+    assert by_kind["write_text"].status == "failed"
+    assert "依赖操作未就绪" in (by_kind["write_text"].error or "")
+    assert changeset is not None and changeset.status == "failed"
+
+
 async def test_move_with_different_endpoint_contexts_fails_clearly(
     database: Database, tmp_path: Path
 ) -> None:

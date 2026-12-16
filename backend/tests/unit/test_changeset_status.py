@@ -59,3 +59,22 @@ def test_undo_partial_and_complete_rules() -> None:
     assert changeset_status_after_undo([]) == "undone"
     assert changeset_status_after_undo([op("undone"), op("applied")]) == "partially_applied"
     assert changeset_status_after_undo([op("applied")]) == "partially_applied"
+
+
+def test_undo_with_waiting_operations_is_not_undone() -> None:
+    assert (
+        changeset_status_after_undo([op("undone"), op("pending")])
+        == "partially_applied"
+    )
+    assert (
+        changeset_status_after_undo([op("undone"), op("running")])
+        == "partially_applied"
+    )
+    assert changeset_status_after_undo([op("pending")]) == "partially_applied"
+    assert (
+        changeset_status_after_undo([op("skipped"), op("pending")])
+        == "partially_applied"
+    )
+    assert (
+        changeset_status_after_undo([op("undone"), op("skipped")]) == "undone"
+    )

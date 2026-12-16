@@ -403,6 +403,34 @@ async def test_begin_undo_rejects_non_applied_selection(
         assert error.value.code is ErrorCode.CHANGESET_STATE_INVALID
 
 
+async def test_begin_undo_allows_undone_or_failed_dependents(
+    database: Database, tmp_path: Path
+) -> None:
+    for dependent_status in ("undone", "failed"):
+        library_id = await _seed_library(database, tmp_path)
+        changeset_id, ids = await _make_changeset(
+            database,
+            library_id,
+            status="partially_applied",
+            operations=[
+                _mkdir_op("mkdir", "/TV/Show", status="applied"),
+                _write_op(
+                    "child",
+                    "/TV/Show/e01.nfo",
+                    status=dependent_status,
+                    error="boom" if dependent_status == "failed" else None,
+                ),
+            ],
+        )
+
+        async with database.session_factory() as db:
+            changeset, effective = await changeset_service.begin_undo(
+                db, changeset_id=changeset_id, op_ids=[ids["mkdir"]]
+            )
+        assert changeset.status == "applying"
+        assert effective == [ids["mkdir"]]
+
+
 async def test_recover_running_undo_returns_to_applied(
     database: Database, tmp_path: Path
 ) -> None:
@@ -482,3 +510,77 @@ async def test_retry_ignores_undone_operations(
     assert statuses[ids["failed"]] == "pending"
     assert statuses[ids["undone"]] == "undone"
     assert changeset.stats_json["selected"] == 1
+
+
+async def test_retry_rejects_disabled_skipped_prerequisite(
+    database: Database, tmp_path: Path
+) -> None:
+    library_id = await _seed_library(database, tmp_path)
+    changeset_id, ids = await _make_changeset(
+        database,
+        library_id,
+        status="failed",
+        operations=[
+            _mkdir_op(
+                "mkdir",
+                "/TV/Show",
+                status="skipped",
+                payload={"enabled": False},
+            ),
+            _write_op(
+                "write",
+                "/TV/Show/e01.nfo",
+                status="failed",
+                error="boom",
+                payload={"enabled": True},
+            ),
+        ],
+    )
+
+    async with database.session_factory() as db:
+        with pytest.raises(AppError) as error:
+            await changeset_service.retry_changeset(
+                db, changeset_id=changeset_id
+            )
+        assert error.value.code is ErrorCode.CHANGESET_STATE_INVALID
+        assert ids["mkdir"] in error.value.message
+        stored = await db.get(ChangeSet, changeset_id)
+        failed_op = await db.get(ChangeOp, ids["write"])
+
+    assert stored is not None and stored.status == "failed"
+    assert failed_op is not None and failed_op.status == "failed"
+    assert failed_op.error == "boom"
+
+
+async def test_retry_allows_enabled_skipped_prerequisite(
+    database: Database, tmp_path: Path
+) -> None:
+    library_id = await _seed_library(database, tmp_path)
+    changeset_id, ids = await _make_changeset(
+        database,
+        library_id,
+        status="failed",
+        operations=[
+            _mkdir_op(
+                "mkdir",
+                "/TV/Show",
+                status="skipped",
+                payload={"enabled": True},
+            ),
+            _write_op(
+                "write",
+                "/TV/Show/e01.nfo",
+                status="failed",
+                error="boom",
+                payload={"enabled": True},
+            ),
+        ],
+    )
+
+    async with database.session_factory() as db:
+        changeset, retried_ids = await changeset_service.retry_changeset(
+            db, changeset_id=changeset_id
+        )
+
+    assert changeset.status == "applying"
+    assert retried_ids == [ids["write"]]

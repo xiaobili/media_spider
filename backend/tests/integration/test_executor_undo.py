@@ -3,7 +3,9 @@ import hashlib
 import os
 from pathlib import Path
 
+import httpx
 import pytest
+import respx
 from app.adapters.local import LocalEndpoint
 from app.db.models import (
     Backup,
@@ -18,7 +20,13 @@ from app.db.models import (
 from app.db.session import Database
 from app.domain.changeset import DeleteInverse, parse_inverse
 from app.domain.digests import canonical_text_digest
+from app.domain.target import TargetContext
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
+from app.pipeline.planning.endpoints import EndpointResolver
+from app.pipeline.planning.models import OperationDraft
+from app.pipeline.planning.preflight import PreflightService
+from app.pipeline.planning.snapshot import DirectorySnapshot
+from app.services import changeset_service
 from app.services.backup_service import BackupStore
 from app.services.changeset_service import get_operations
 from sqlalchemy import func, select
@@ -659,6 +667,182 @@ async def test_undo_restore_upload_backup_updates_raw_hash(
     assert artifact.source_url is None
     [operation] = await fetch_operations(database, changeset_id)
     assert operation.status == "undone"
+
+
+async def test_undo_restore_upload_source_url_clears_artifact_for_preflight(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    target = media / "Movies" / "A" / "poster.jpg"
+    write(target, b"BBBB")
+    library_id = await seed(database, media)
+    endpoint_id, root_path = await library_info(database, library_id)
+    poster_url = "https://image.example/poster.jpg"
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/A/poster.jpg",
+                "payload": {"source_url": poster_url},
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    with respx.mock:
+        respx.get(poster_url).mock(
+            return_value=httpx.Response(
+                200, content=b"AAAA", headers={"Content-Type": "image/jpeg"}
+            )
+        )
+        await executor.apply(changeset_id)
+    assert target.read_bytes() == b"AAAA"
+    [operation] = await fetch_operations(database, changeset_id)
+    assert operation.inverse_json is not None
+    assert parse_inverse(operation.inverse_json).kind == "restore_backup"
+
+    await executor.undo(changeset_id)
+
+    assert target.read_bytes() == b"BBBB"
+    artifact = await get_artifact(database, endpoint_id, root_path, "/A/poster.jpg")
+    assert artifact is not None
+    assert artifact.source_url is None
+    assert artifact.content_sha256 == hashlib.sha256(b"BBBB").hexdigest()
+
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        endpoint = await db.get(Endpoint, library.endpoint_id)
+        assert endpoint is not None
+        adapter = LocalEndpoint(
+            endpoint.id, endpoint.base_url or "", endpoint.root_path
+        )
+        resolver = EndpointResolver(db, endpoint, adapter)
+        try:
+            context = TargetContext(endpoint.id, library.root_path)
+            snapshot = await DirectorySnapshot.preload(resolver, {context: {"/A"}})
+            service = PreflightService(db, library, endpoint, resolver, snapshot)
+            draft = OperationDraft(
+                kind="upload",
+                item_id=None,
+                role="poster",
+                source_path=None,
+                target_path="/A/poster.jpg",
+                payload={"source_url": poster_url},
+            )
+            [result] = await service.preflight([draft])
+        finally:
+            await resolver.close()
+    assert result.status == "pending"
+
+
+async def test_partial_apply_then_partial_undo_keeps_remaining_pending(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "nfo",
+                "target_path": "/A/new.nfo",
+                "payload": {"content": "AAAA"},
+            },
+            {
+                "kind": "write_text",
+                "role": "nfo",
+                "target_path": "/B/new.nfo",
+                "payload": {"content": "BBBB"},
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    operations = await fetch_operations(database, changeset_id)
+    first_id = next(op.id for op in operations if op.target_path == "/A/new.nfo")
+    second_id = next(op.id for op in operations if op.target_path == "/B/new.nfo")
+    await executor.apply(changeset_id, [first_id])
+    async with database.session_factory() as db:
+        changeset = await db.get(ChangeSet, changeset_id)
+    assert changeset is not None and changeset.status == "partially_applied"
+
+    await executor.undo(changeset_id, [first_id])
+
+    async with database.session_factory() as db:
+        changeset = await db.get(ChangeSet, changeset_id)
+        operations = await get_operations(db, changeset_id)
+    assert changeset is not None and changeset.status == "partially_applied"
+    statuses = {op.target_path: op.status for op in operations}
+    assert statuses["/A/new.nfo"] == "undone"
+    assert statuses["/B/new.nfo"] == "pending"
+    assert not (media / "Movies" / "A" / "new.nfo").exists()
+
+    # The remaining pending operation must still be applicable.
+    async with database.session_factory() as db:
+        _, effective = await changeset_service.begin_apply(
+            db, changeset_id=changeset_id
+        )
+    assert effective == [second_id]
+
+
+async def test_partial_child_undo_then_predecessor_undo_ends_undone(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {"kind": "mkdir", "target_path": "/A", "payload": {}},
+            {
+                "kind": "write_text",
+                "role": "nfo",
+                "target_path": "/A/file.nfo",
+                "payload": {"content": "AAAA"},
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+    operations = await fetch_operations(database, changeset_id)
+    by_kind = {op.kind: op for op in operations}
+    mkdir_id = by_kind["mkdir"].id
+    write_id = by_kind["write_text"].id
+
+    async with database.session_factory() as db:
+        _, effective = await changeset_service.begin_undo(
+            db, changeset_id=changeset_id, op_ids=[write_id]
+        )
+    assert effective == [write_id]
+    await executor.undo(changeset_id, effective)
+    async with database.session_factory() as db:
+        changeset = await db.get(ChangeSet, changeset_id)
+        operations = await get_operations(db, changeset_id)
+    assert changeset is not None and changeset.status == "partially_applied"
+    statuses = {op.id: op.status for op in operations}
+    assert statuses[write_id] == "undone"
+    assert statuses[mkdir_id] == "applied"
+
+    async with database.session_factory() as db:
+        _, effective = await changeset_service.begin_undo(
+            db, changeset_id=changeset_id
+        )
+    assert effective == [mkdir_id]
+    await executor.undo(changeset_id, effective)
+
+    async with database.session_factory() as db:
+        changeset = await db.get(ChangeSet, changeset_id)
+        operations = await get_operations(db, changeset_id)
+    assert changeset is not None and changeset.status == "undone"
+    assert all(op.status == "undone" for op in operations)
+    assert not (media / "Movies" / "A").exists()
 
 
 async def test_undo_move_uses_foreign_endpoint_context(

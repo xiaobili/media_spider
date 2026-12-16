@@ -133,9 +133,14 @@ class ApplyManager:
                     (operation.payload_json or {}).get("action") == "undo"
                     for operation in running
                 )
+                error_text = str(exc) or exc.__class__.__name__
                 for operation in running:
-                    operation.status = "failed"
-                    operation.error = str(exc) or exc.__class__.__name__
+                    if is_undo:
+                        operation.status = "applied"
+                        operation.error = f"撤销失败: {error_text}"
+                    else:
+                        operation.status = "failed"
+                        operation.error = error_text
                     payload: dict[str, Any] = dict(operation.payload_json or {})
                     payload.pop("action", None)
                     operation.payload_json = payload
