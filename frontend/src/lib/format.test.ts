@@ -33,5 +33,6 @@ describe('format', () => {
     expect(formatDateTime(null)).toBe('—')
     expect(formatDateTime('not-a-date')).toBe('not-a-date')
     expect(statusLabel('needs_review')).toBe('待审核')
+    expect(statusLabel('undone')).toBe('已撤销')
   })
 })

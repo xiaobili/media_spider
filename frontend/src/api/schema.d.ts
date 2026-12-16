@@ -918,7 +918,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "pending" | "running" | "applied" | "failed" | "skipped";
+            status: "pending" | "running" | "applied" | "failed" | "skipped" | "undone";
             /** Target Path */
             target_path: string | null;
         };

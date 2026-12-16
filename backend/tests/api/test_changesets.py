@@ -1,8 +1,10 @@
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
+from app.api.schemas import ChangeSetDTO
 from app.core.ids import new_id
 from app.core.time import utc_now_iso
 from fastapi.testclient import TestClient
@@ -443,3 +445,67 @@ def test_changeset_not_found(client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["code"] == "NOT_FOUND"
+
+
+def _wait_for_changeset(
+    client: TestClient,
+    changeset_id: str,
+    statuses: set[str],
+    timeout: float = 10,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        response = client.get(f"/api/changesets/{changeset_id}")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if body["status"] in statuses:
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"changeset did not reach {statuses}")
+
+
+def test_undone_operation_status_is_served(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    movie_library = _create_movie_library(
+        client, auth_headers, library["endpoint_id"]
+    )
+    _write(media_root / "Movies" / "泥面人" / "old.mkv")
+    _insert_movie(
+        settings.db_path,
+        movie_library,
+        name="泥面人",
+        file_path="/泥面人/old.mkv",
+    )
+    planned = _plan(client, auth_headers, movie_library)
+    assert planned.status_code == 201, planned.text
+    changeset_id = planned.json()["id"]
+
+    applied = client.post(
+        f"/api/changesets/{changeset_id}/apply", headers=auth_headers
+    )
+    assert applied.status_code == 202, applied.text
+    _wait_for_changeset(client, changeset_id, {"applied", "partially_applied", "failed"})
+
+    undone = client.post(
+        f"/api/changesets/{changeset_id}/undo", headers=auth_headers
+    )
+    assert undone.status_code == 202, undone.text
+    restored = _wait_for_changeset(
+        client, changeset_id, {"undone", "partially_applied", "failed"}
+    )
+    assert restored["status"] == "undone"
+    assert restored["operations"]
+    assert all(op["status"] == "undone" for op in restored["operations"])
+
+    detail = client.get(
+        f"/api/changesets/{changeset_id}", headers=auth_headers
+    )
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert all(op["status"] == "undone" for op in body["operations"])
+    ChangeSetDTO.model_validate(body)

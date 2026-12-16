@@ -178,7 +178,7 @@ def test_apply_and_undo_flow(
     item = client.get(f"/api/items/{item_id}").json()
     assert item["source_path"] == "/泥面人"
     assert item["status"] == "matched"
-    assert all(op["status"] == "pending" for op in restored["operations"])
+    assert all(op["status"] == "undone" for op in restored["operations"])
 
 
 def test_apply_subset_expands_mkdir_prerequisite(
