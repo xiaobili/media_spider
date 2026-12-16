@@ -28,10 +28,13 @@ from app.pipeline.planning.endpoints import EndpointResolver
 from app.pipeline.planning.ledger import TargetLedger
 from app.pipeline.planning.metadata import (
     collect_metadata_directories,
+    fail_unavailable_metadata_operations,
     plan_metadata_operations,
 )
 from app.pipeline.planning.models import OperationDraft, PlanDraft
 from app.pipeline.planning.naming import (
+    EXCLUDED_STATUSES,
+    TOP_KINDS,
     NamedPlan,
     PlanInputs,
     collect_named_directories,
@@ -100,6 +103,21 @@ class Planner:
             )
         )
         by_id = {item.id: item for item in items}
+        if item_ids:
+            plan_items: list[MediaItem] = []
+            seen: set[str] = set()
+            for item_id in item_ids:
+                item = by_id.get(item_id)
+                if item is None or item.library_id != self.library.id:
+                    raise ValidationError("item_ids 包含不属于该媒体库的条目")
+                if item.kind not in TOP_KINDS:
+                    raise ValidationError("只能选择 movie / tv 条目")
+                if item.status in EXCLUDED_STATUSES or item.id in seen:
+                    continue
+                seen.add(item.id)
+                plan_items.append(item)
+        else:
+            plan_items = sorted(items, key=lambda item: item.source_path)
         by_parent: dict[str, list[MediaItem]] = {}
         for item in items:
             if item.parent_id:
@@ -112,11 +130,10 @@ class Planner:
             endpoint=self.endpoint,
             template=self.template,
             public_base_url=self.public_base_url,
-            items=items,
+            items=plan_items,
             files_by_item=files_by_item,
             by_id=by_id,
             by_parent=by_parent,
-            item_ids=item_ids,
         )
 
     async def async_plan(
@@ -152,6 +169,9 @@ class Planner:
                 snapshot,
                 default_context,
                 dir_owner,
+            )
+            metadata_ops = fail_unavailable_metadata_operations(
+                metadata_ops, snapshot, default_context
             )
             warnings = [*named.warnings, *metadata_warnings]
             for warning in ledger.warnings():

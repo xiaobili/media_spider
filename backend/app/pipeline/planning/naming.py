@@ -34,7 +34,6 @@ class PlanInputs:
     files_by_item: dict[str, list[MediaFile]]
     by_id: dict[str, MediaItem]
     by_parent: dict[str, list[MediaItem]]
-    item_ids: Sequence[str] | None = None
 
 
 @dataclass(slots=True)
@@ -173,7 +172,7 @@ def template_for(inputs: PlanInputs, media_type: MediaType) -> str:
 def _select_tops(
     inputs: PlanInputs,
     tops_items: list[MediaItem],
-    item_ids: Sequence[str] | None,
+    item_ids: Sequence[str] | None = None,
 ) -> list[MediaItem]:
     if item_ids:
         tops: list[MediaItem] = []
@@ -190,13 +189,11 @@ def _select_tops(
             tops.append(item)
         return tops
 
-    tops = [
+    return [
         item
         for item in tops_items
         if item.kind in TOP_KINDS and item.status not in EXCLUDED_STATUSES
     ]
-    tops.sort(key=lambda item: item.source_path)
-    return tops
 
 
 def _leaves(top: MediaItem, by_parent: dict[str, list[MediaItem]]) -> list[MediaItem]:
@@ -327,7 +324,7 @@ def _companion_target(
 
 
 def _render_naming(inputs: PlanInputs) -> _RenderedNaming:
-    tops = _select_tops(inputs, inputs.items, inputs.item_ids)
+    tops = _select_tops(inputs, inputs.items)
     rendered = _RenderedNaming(
         tops=tops,
         leaf_item_ids=[],

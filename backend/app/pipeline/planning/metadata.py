@@ -30,6 +30,7 @@ from app.pipeline.planning.naming import (
     library_context,
     make_payload,
 )
+from app.pipeline.planning.snapshot import DirectorySnapshot
 from app.services import playback_service
 
 
@@ -170,7 +171,11 @@ def _record_metadata_operation(
     ledger: TargetLedger,
     operations: list[OperationDraft],
     warnings: list[str],
+    force_error: str | None = None,
 ) -> None:
+    if force_error is not None:
+        operations.append(replace(operation, status="failed", error=force_error))
+        return
     before = len(ledger.operations())
     try:
         ledger.add(operation)
@@ -212,6 +217,36 @@ def plan_metadata_operations(
     warnings: list[str] = []
     options = _strm_options(inputs)
     metadata_targets = _metadata_target_details(inputs, default_context)
+    unavailable_items: set[str] = set()
+    unavailable_dirs: set[TargetKey] = set()
+    for operation in named.operations:
+        if (
+            operation.status != "failed"
+            or not operation.error
+            or "目录不可用" not in operation.error
+        ):
+            continue
+        if operation.item_id:
+            unavailable_items.add(operation.item_id)
+        if not operation.target_path:
+            continue
+        try:
+            target_path = normalize_logical_path(operation.target_path)
+        except ValueError:
+            continue
+        payload = operation.payload if isinstance(operation.payload, Mapping) else {}
+        target_context = normalize_target_context(
+            payload.get("target"), default_context
+        )
+        unavailable_dirs.add(
+            TargetKey.build(target_context, _dirname(target_path))
+        )
+
+    def _leaf_failed(top: Any, leaf: Any) -> bool:
+        if leaf.id in unavailable_items or top.id in unavailable_items:
+            return True
+        parent = inputs.by_id.get(leaf.parent_id) if leaf.parent_id else None
+        return parent is not None and parent.id in unavailable_items
 
     def emit(
         *,
@@ -226,6 +261,7 @@ def plan_metadata_operations(
         extra: dict[str, Any] | None = None,
         confidence: int | None = None,
         gate: dict[str, object] | None = None,
+        force_fail: bool = False,
     ) -> None:
         for target, target_context in targets:
             if target_context != default_context:
@@ -264,11 +300,17 @@ def plan_metadata_operations(
                 reason=reason,
                 content_sha256=content_sha256,
             )
+            failed = force_fail or (
+                target_context == default_context
+                and TargetKey.build(target_context, _dirname(logical_path))
+                in unavailable_dirs
+            )
             _record_metadata_operation(
                 operation,
                 ledger=ledger,
                 operations=operations,
                 warnings=warnings,
+                force_error="目录不可用" if failed else None,
             )
 
     def emit_image(
@@ -279,6 +321,7 @@ def plan_metadata_operations(
         url: Any,
         reason: str,
         targets: Sequence[tuple[dict[str, Any], TargetContext]],
+        force_fail: bool = False,
     ) -> None:
         if not isinstance(url, str) or not url:
             return
@@ -291,6 +334,7 @@ def plan_metadata_operations(
             targets=targets,
             confidence=top_item.confidence,
             gate=gate_fields(top_item),
+            force_fail=force_fail,
         )
 
     def emit_show_images(
@@ -298,6 +342,7 @@ def plan_metadata_operations(
         show_dir: str,
         metadata: Mapping[str, Any],
         targets: Sequence[tuple[dict[str, Any], TargetContext]],
+        force_fail: bool = False,
     ) -> None:
         # Emit both the Emby-style names (folder/backdrop) and the
         # legacy Kodi/player names (poster/fanart) so either naming
@@ -310,6 +355,7 @@ def plan_metadata_operations(
             metadata.get("poster_url"),
             "上传海报",
             targets,
+            force_fail=force_fail,
         )
         emit_image(
             top_item,
@@ -319,6 +365,7 @@ def plan_metadata_operations(
             metadata.get("poster_url"),
             "上传海报",
             targets,
+            force_fail=force_fail,
         )
         emit_image(
             top_item,
@@ -328,6 +375,7 @@ def plan_metadata_operations(
             metadata.get("backdrop_url"),
             "上传背景图",
             targets,
+            force_fail=force_fail,
         )
         emit_image(
             top_item,
@@ -337,6 +385,7 @@ def plan_metadata_operations(
             metadata.get("backdrop_url"),
             "上传背景图",
             targets,
+            force_fail=force_fail,
         )
         emit_image(
             top_item,
@@ -346,6 +395,7 @@ def plan_metadata_operations(
             metadata.get("landscape_url"),
             "上传横幅",
             targets,
+            force_fail=force_fail,
         )
         emit_image(
             top_item,
@@ -355,6 +405,7 @@ def plan_metadata_operations(
             metadata.get("logo_url"),
             "上传 Logo",
             targets,
+            force_fail=force_fail,
         )
 
     if metadata_targets:
@@ -366,6 +417,8 @@ def plan_metadata_operations(
             top_metadata = top.metadata_json or {}
             show_dir = _show_dir(target_video)
             top_gate = gate_fields(top)
+            season = inputs.by_id.get(leaf.parent_id) if leaf.parent_id else None
+            leaf_failed = _leaf_failed(top, leaf)
 
             # leaf-level NFO (movie.nfo / <episode>.nfo)
             if is_movie:
@@ -401,6 +454,7 @@ def plan_metadata_operations(
                 targets=metadata_targets,
                 confidence=top.confidence,
                 gate=top_gate,
+                force_fail=leaf_failed,
             )
 
             # container NFOs (tvshow.nfo / season.nfo and images)
@@ -414,10 +468,14 @@ def plan_metadata_operations(
                     targets=metadata_targets,
                     confidence=top.confidence,
                     gate=top_gate,
+                    force_fail=leaf_failed,
                 )
-                emit_show_images(top, show_dir, top_metadata, metadata_targets)
-                season = (
-                    inputs.by_id.get(leaf.parent_id) if leaf.parent_id else None
+                emit_show_images(
+                    top,
+                    show_dir,
+                    top_metadata,
+                    metadata_targets,
+                    force_fail=leaf_failed,
                 )
                 if season is not None and season.kind == ItemKind.SEASON.value:
                     season_number = (
@@ -439,6 +497,7 @@ def plan_metadata_operations(
                         targets=metadata_targets,
                         confidence=top.confidence,
                         gate=top_gate,
+                        force_fail=leaf_failed,
                     )
                     emit_image(
                         top,
@@ -448,6 +507,7 @@ def plan_metadata_operations(
                         season_metadata.get("poster_url"),
                         "上传季海报",
                         metadata_targets,
+                        force_fail=leaf_failed,
                     )
                 thumb_name = target_video_stem + "-thumb.jpg"
                 emit_image(
@@ -458,11 +518,18 @@ def plan_metadata_operations(
                     (leaf.metadata_json or {}).get("still_url"),
                     "上传剧照",
                     metadata_targets,
+                    force_fail=leaf_failed,
                 )
 
             # movie-level images
             if is_movie:
-                emit_show_images(top, target_video_dir, top_metadata, metadata_targets)
+                emit_show_images(
+                    top,
+                    target_video_dir,
+                    top_metadata,
+                    metadata_targets,
+                    force_fail=leaf_failed,
+                )
 
     # STRM per strm_targets (independent of metadata_target)
     strm_targets = _strm_target_details(inputs, default_context)
@@ -495,12 +562,55 @@ def plan_metadata_operations(
                         else {}
                     ),
                 },
+                force_fail=_leaf_failed(top, leaf),
             )
 
     return operations, foreign_dirs, warnings
 
 
+def _directory_unavailable(
+    snapshot: DirectorySnapshot, context: TargetContext, logical_path: str
+) -> bool:
+    directory = _dirname(normalize_logical_path(logical_path))
+    if directory == "/":
+        return snapshot.exists(context, "/") is None
+    while directory != "/":
+        if snapshot.exists(context, directory) is None:
+            return True
+        directory = _dirname(directory)
+    return False
+
+
+def fail_unavailable_metadata_operations(
+    operations: Sequence[OperationDraft],
+    snapshot: DirectorySnapshot,
+    default_context: TargetContext,
+) -> list[OperationDraft]:
+    """Mark pending metadata/STRM ops failed when their target dir is unavailable."""
+    checked: list[OperationDraft] = []
+    for operation in operations:
+        if operation.status != "pending" or not operation.target_path:
+            checked.append(operation)
+            continue
+        payload = operation.payload if isinstance(operation.payload, Mapping) else {}
+        context = normalize_target_context(
+            payload.get("target"), default_context
+        )
+        try:
+            unavailable = _directory_unavailable(
+                snapshot, context, operation.target_path
+            )
+        except ValueError:
+            unavailable = False
+        if unavailable:
+            checked.append(replace(operation, status="failed", error="目录不可用"))
+        else:
+            checked.append(operation)
+    return checked
+
+
 __all__ = [
     "collect_metadata_directories",
+    "fail_unavailable_metadata_operations",
     "plan_metadata_operations",
 ]

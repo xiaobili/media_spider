@@ -754,3 +754,196 @@ async def test_planner_plan_constructs_resolver_and_closes_it(
         await planner.plan(None)
 
     assert closed
+
+
+def test_metadata_and_strm_cascade_naming_unavailable_leaf() -> None:
+    endpoint, library, item, _media_file, inputs = _movie_models()
+    library.strm_options_json = {
+        "metadata_target": "source",
+        "strm_targets": [{"endpoint_id": endpoint.id, "root_path": "/Movies"}],
+        "url_strategy": "direct",
+    }
+    item.metadata_json = {
+        "title": "A",
+        "year": 2020,
+        "poster_url": "https://img/poster.jpg",
+    }
+    default_context = TargetContext(endpoint.id, library.root_path)
+    failed_video = OperationDraft(
+        kind="move",
+        item_id=item.id,
+        role="video",
+        source_path="/A/old.mkv",
+        target_path="/A (2020)/A (2020).mkv",
+        payload={
+            "target": {"endpoint_id": endpoint.id, "root_path": "/Movies"},
+            "source": {"endpoint_id": endpoint.id, "root_path": "/Movies"},
+        },
+        status="failed",
+        error="目录不可用",
+    )
+    named = NamedPlan(
+        operations=[failed_video],
+        leaf_records=[(item, item, "/A (2020)/A (2020).mkv")],
+        top_item_ids=[item.id],
+        leaf_item_ids=[item.id],
+        target_dirs={item.id: "/A (2020)"},
+        warnings=[],
+        skipped_noop=0,
+    )
+    ledger = TargetLedger(default_context=default_context)
+
+    operations, _foreign, _warnings = plan_metadata_operations(
+        inputs, named, ledger, default_context
+    )
+
+    assert operations
+    assert any(op.role == "movie_nfo" for op in operations)
+    assert any(op.role == "strm" for op in operations)
+    assert all(op.status == "failed" for op in operations)
+    assert all(
+        op.error is not None and "目录不可用" in op.error for op in operations
+    )
+    assert ledger.operations() == []
+
+
+async def test_planner_fails_metadata_and_strm_for_unavailable_target_dirs(
+    database: Database,
+) -> None:
+    library_id, endpoint_id = await seed_library(
+        database, root_path="/Movies", media_type="movie"
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.strm_options_json = {
+            "metadata_target": "both",
+            "mirror": {
+                "endpoint_id": endpoint_id,
+                "root_path": "/Mirror/Movies",
+            },
+            "strm_targets": [
+                {"endpoint_id": endpoint_id, "root_path": "/STRM/Movies"}
+            ],
+            "url_strategy": "direct",
+        }
+        await db.commit()
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={
+            "title": "A",
+            "year": 2020,
+            "overview": "plot",
+            "poster_url": "https://img/poster.jpg",
+        },
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    adapter = CountingAdapter(
+        directories={"/Movies/A": [_file_entry("/Movies/A/old.mkv")]},
+        errors={
+            "/Mirror/Movies/A (2020)": AppError("connection refused"),
+            "/STRM/Movies/A (2020)": AppError("connection refused"),
+        },
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(
+            db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
+        )
+        draft = await planner.plan(None)
+
+    mirror_ops = [
+        op
+        for op in draft.operations
+        if op.payload.get("target", {}).get("root_path") == "/Mirror/Movies"
+    ]
+    strm_target_ops = [
+        op
+        for op in draft.operations
+        if op.payload.get("target", {}).get("root_path") == "/STRM/Movies"
+    ]
+    assert mirror_ops
+    assert strm_target_ops
+    for operation in [*mirror_ops, *strm_target_ops]:
+        assert operation.status == "failed"
+        assert operation.error is not None and "目录不可用" in operation.error
+    movie_nfo = [
+        op
+        for op in draft.operations
+        if op.role == "movie_nfo"
+        and op.payload.get("target", {}).get("root_path") == "/Movies"
+    ]
+    assert len(movie_nfo) == 1
+    assert movie_nfo[0].status == "pending"
+    assert movie_nfo[0].error is None
+
+
+async def test_planner_does_not_leave_pending_metadata_for_naming_failed_leaf(
+    database: Database,
+) -> None:
+    library_id, endpoint_id = await seed_library(
+        database, root_path="/Movies", media_type="movie"
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.strm_options_json = {
+            "metadata_target": "source",
+            "strm_targets": [
+                {"endpoint_id": endpoint_id, "root_path": "/STRM/Movies"}
+            ],
+            "url_strategy": "direct",
+        }
+        await db.commit()
+    item_id = await add_item(
+        database,
+        library_id,
+        kind="movie",
+        path="/A",
+        title="A",
+        year=2020,
+        metadata={
+            "title": "A",
+            "year": 2020,
+            "poster_url": "https://img/poster.jpg",
+        },
+    )
+    await add_file(database, item_id, "/A/old.mkv")
+
+    adapter = CountingAdapter(
+        directories={
+            "/Movies/A": [_file_entry("/Movies/A/old.mkv")],
+            "/STRM/Movies/A (2020)": [],
+        },
+        errors={"/Movies/A (2020)": AppError("connection refused")},
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        endpoint = await db.get(Endpoint, endpoint_id)
+        assert library is not None and endpoint is not None
+        planner = Planner(
+            db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
+        )
+        draft = await planner.plan(None)
+
+    metadata_ops = [
+        op
+        for op in draft.operations
+        if op.role in {"movie_nfo", "poster", "strm"}
+    ]
+    assert metadata_ops
+    assert all(op.status == "failed" for op in metadata_ops)
+    assert all(
+        op.error is not None and "目录不可用" in op.error for op in metadata_ops
+    )
+    assert not [
+        op for op in draft.operations if op.status == "pending"
+    ]
