@@ -32,7 +32,7 @@ ITEM_STATUSES = (
     "'discovered','parsed','matched','planned','applied',"
     "'needs_review','rejected','ignored','failed','missing'"
 )
-OP_STATUSES = "'pending','running','applied','failed','skipped'"
+OP_STATUSES = "'pending','running','applied','failed','skipped','undone'"
 
 
 class User(Base):
@@ -373,10 +373,29 @@ class ChangeOp(Base):
     inverse_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     confidence: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(Text, default="pending")
+    content_sha256: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, default=utc_now_iso)
     updated_at: Mapped[str] = mapped_column(Text, default=utc_now_iso, onupdate=utc_now_iso)
     applied_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TargetArtifact(Base):
+    __tablename__ = "target_artifacts"
+    __table_args__ = (
+        Index("idx_artifacts_endpoint_root", "endpoint_id", "target_root"),
+    )
+
+    endpoint_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    target_root: Mapped[str] = mapped_column(Text, primary_key=True)
+    path: Mapped[str] = mapped_column(Text, primary_key=True)
+    content_sha256: Mapped[str] = mapped_column(Text)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    mtime_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_op_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_changeset_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[str] = mapped_column(Text, default=utc_now_iso, onupdate=utc_now_iso)
 
 
 class Override(Base):

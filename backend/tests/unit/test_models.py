@@ -29,6 +29,7 @@ EXPECTED_TABLES = {
     "run_logs",
     "change_sets",
     "change_ops",
+    "target_artifacts",
     "overrides",
     "settings",
     "backups",

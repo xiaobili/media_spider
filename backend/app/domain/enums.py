@@ -78,6 +78,7 @@ class OpStatus(StrEnum):
     APPLIED = "applied"
     FAILED = "failed"
     SKIPPED = "skipped"
+    UNDONE = "undone"
 
 
 class FileRole(StrEnum):
