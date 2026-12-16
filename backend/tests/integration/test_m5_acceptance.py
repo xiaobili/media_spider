@@ -106,13 +106,13 @@ async def test_m5_auto_gating_end_to_end(database: Database, tmp_path: Path) -> 
             await changeset_service.get_operations(db, changeset.id)
         )
         auto_before = changeset.stats_json["auto"]
-        await changeset_service.begin_apply(
+        _, effective_auto = await changeset_service.begin_apply(
             db, changeset_id=changeset.id, op_ids=auto_ids
         )
         changeset_id = changeset.id
 
     assert auto_ids
-    await manager_for(database, tmp_path)._run("apply", changeset_id, auto_ids)
+    await manager_for(database, tmp_path)._run("apply", changeset_id, effective_auto)
 
     async with database.session_factory() as db:
         stored = await db.get(ChangeSet, changeset_id)
@@ -140,11 +140,11 @@ async def test_m5_auto_gating_end_to_end(database: Database, tmp_path: Path) -> 
             for op in operations
             if op.status == "pending" and (op.payload_json or {}).get("gate") == "review"
         ]
-        await changeset_service.begin_apply(
+        _, effective_pending = await changeset_service.begin_apply(
             db, changeset_id=changeset_id, op_ids=pending
         )
     assert not remaining
-    await manager_for(database, tmp_path)._run("apply", changeset_id, pending)
+    await manager_for(database, tmp_path)._run("apply", changeset_id, effective_pending)
 
     async with database.session_factory() as db:
         final = await db.get(ChangeSet, changeset_id)

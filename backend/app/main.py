@@ -34,6 +34,7 @@ from app.core.secrets import set_secret_key
 from app.db.migrate import upgrade_to_head
 from app.db.session import Database
 from app.services.auth_service import bootstrap_admin
+from app.services.backup_service import BackupStore
 from app.services.changeset_service import recover_interrupted_changesets
 from app.services.naming_service import ensure_default_templates
 from app.services.run_service import recover_interrupted_runs
@@ -165,6 +166,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await recover_interrupted_runs(session)
             await recover_interrupted_changesets(session)
             await ensure_default_templates(session)
+        try:
+            removed = await BackupStore(
+                app.state.database, settings.backups_files_dir
+            ).cleanup_orphans()
+            if removed:
+                logger.info(
+                    "removed orphan backup files",
+                    extra={
+                        "event": "backup.cleanup_orphans",
+                        "removed": removed,
+                    },
+                )
+        except Exception:
+            logger.warning(
+                "backup orphan cleanup failed",
+                exc_info=True,
+                extra={"event": "backup.cleanup_orphans"},
+            )
         apply_manager = ApplyManager(app.state.database, settings)
         app.state.apply_manager = apply_manager
         runner = Runner(

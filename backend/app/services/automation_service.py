@@ -196,10 +196,10 @@ async def run_library_once(
 
         try:
             async with database.session_factory() as db:
-                await changeset_service.begin_apply(
+                _, effective_ids = await changeset_service.begin_apply(
                     db, changeset_id=changeset.id, op_ids=auto_ids
                 )
-            apply_manager.start_apply(changeset.id, auto_ids)
+            apply_manager.start_apply(changeset.id, effective_ids)
             await wait_for_changeset(database, changeset.id)
         except AppError as exc:
             await changeset_service.delete_changeset(database, changeset.id)

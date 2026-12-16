@@ -32,7 +32,12 @@ from app.domain.changeset import parse_payload
 from app.domain.digests import canonical_text_digest
 from app.domain.enums import ChangeSetStatus, OpKind, OpStatus
 from app.domain.target import TargetContext, normalize_target_context
-from app.pipeline.execution.scheduler import dependency_node
+from app.pipeline.execution.scheduler import (
+    DependencyError,
+    OperationGraph,
+    build_operation_graph,
+    dependency_node,
+)
 from app.pipeline.planner import OperationDraft, Planner
 from app.pipeline.planning.endpoints import EndpointResolver
 from app.pipeline.planning.preflight import PreflightService
@@ -317,7 +322,7 @@ async def create_changeset(
     for operation in operations:
         payload = dict(operation.payload)
         payload["reason"] = operation.reason
-        payload.setdefault("enabled", operation.status != OpStatus.SKIPPED.value)
+        payload.setdefault("enabled", True)
         content_sha256 = operation.content_sha256
         if content_sha256 is None:
             raw_sha = payload.get("content_sha256")
@@ -625,12 +630,76 @@ async def _ensure_library_free(
         )
 
 
+async def _changeset_graph(
+    db: AsyncSession, changeset: ChangeSet
+) -> tuple[list[ChangeOp], OperationGraph]:
+    library = await db.get(Library, changeset.library_id)
+    if library is None:
+        raise NotFoundError("媒体库不存在")
+    endpoint = await db.get(Endpoint, library.endpoint_id)
+    if endpoint is None:
+        raise NotFoundError("端点不存在")
+    default_context = TargetContext(endpoint.id, library.root_path)
+    operations = await get_operations(db, changeset.id)
+    nodes = [
+        dependency_node(operation, index, default_context)
+        for index, operation in enumerate(operations)
+    ]
+    try:
+        graph = build_operation_graph(nodes)
+    except DependencyError as exc:
+        raise AppError(
+            code=ErrorCode.CHANGESET_STATE_INVALID,
+            message=str(exc) or "操作依赖无法满足",
+        ) from exc
+    return operations, graph
+
+
+def _operation_enabled(operation: ChangeOp) -> bool:
+    payload = operation.payload_json or {}
+    return payload.get("enabled", True) is not False
+
+
+def _selected_operation_ids(
+    operations: Sequence[ChangeOp],
+    op_ids: Sequence[str] | None,
+    *,
+    required_status: str,
+    action_label: str,
+) -> list[str]:
+    if op_ids:
+        selected = list(dict.fromkeys(op_ids))
+        known = {operation.id: operation for operation in operations}
+        unknown = [op_id for op_id in selected if op_id not in known]
+        if unknown:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message=f"操作不存在: {', '.join(unknown)}",
+            )
+        invalid = [
+            op_id
+            for op_id in selected
+            if known[op_id].status != required_status
+        ]
+        if invalid:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message=f"操作当前状态不允许{action_label}: {', '.join(invalid)}",
+            )
+        return selected
+    return [
+        operation.id
+        for operation in operations
+        if operation.status == required_status
+    ]
+
+
 async def begin_apply(
     db: AsyncSession,
     *,
     changeset_id: str,
     op_ids: Sequence[str] | None = None,
-) -> ChangeSet:
+) -> tuple[ChangeSet, list[str]]:
     changeset = await get_changeset(db, changeset_id)
     if changeset.status not in (
         ChangeSetStatus.PLANNED.value,
@@ -642,21 +711,50 @@ async def begin_apply(
         )
     async with _library_lock(changeset.library_id):
         await _ensure_library_free(db, changeset.library_id, changeset.id)
-        statement = select(func.count()).select_from(ChangeOp).where(
-            ChangeOp.changeset_id == changeset.id,
-            ChangeOp.status == OpStatus.PENDING.value,
+        operations, graph = await _changeset_graph(db, changeset)
+        selected = _selected_operation_ids(
+            operations,
+            op_ids,
+            required_status=OpStatus.PENDING.value,
+            action_label="应用",
         )
-        if op_ids:
-            statement = statement.where(ChangeOp.id.in_(list(op_ids)))
-        pending = await db.scalar(statement)
-        if not pending:
+        if not selected:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message="没有可应用的操作",
+            )
+        try:
+            closure = graph.expand_selection(selected, action="apply")
+        except DependencyError as exc:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message=str(exc) or "操作依赖无法满足",
+            ) from exc
+        by_id = {operation.id: operation for operation in operations}
+        effective: list[str] = []
+        for op_id in closure:
+            operation = by_id[op_id]
+            status = operation.status
+            if status == OpStatus.PENDING.value:
+                effective.append(op_id)
+            elif status == OpStatus.APPLIED.value or (
+                status == OpStatus.SKIPPED.value and _operation_enabled(operation)
+            ):
+                continue
+            else:
+                raise AppError(
+                    code=ErrorCode.CHANGESET_STATE_INVALID,
+                    message=f"依赖操作未就绪: {op_id} ({status})",
+                    detail={"missing_dependency": op_id},
+                )
+        if not effective:
             raise AppError(
                 code=ErrorCode.CHANGESET_STATE_INVALID,
                 message="没有可应用的操作",
             )
         changeset.status = ChangeSetStatus.APPLYING.value
         await db.commit()
-    return changeset
+    return changeset, effective
 
 
 async def begin_undo(
@@ -664,7 +762,7 @@ async def begin_undo(
     *,
     changeset_id: str,
     op_ids: Sequence[str] | None = None,
-) -> ChangeSet:
+) -> tuple[ChangeSet, list[str]]:
     changeset = await get_changeset(db, changeset_id)
     if changeset.status not in (
         ChangeSetStatus.APPLIED.value,
@@ -676,18 +774,45 @@ async def begin_undo(
         )
     async with _library_lock(changeset.library_id):
         await _ensure_library_free(db, changeset.library_id, changeset.id)
-        statement = select(func.count()).select_from(ChangeOp).where(
-            ChangeOp.changeset_id == changeset.id,
-            ChangeOp.status == OpStatus.APPLIED.value,
+        operations, graph = await _changeset_graph(db, changeset)
+        selected = _selected_operation_ids(
+            operations,
+            op_ids,
+            required_status=OpStatus.APPLIED.value,
+            action_label="撤销",
         )
-        if op_ids:
-            statement = statement.where(ChangeOp.id.in_(list(op_ids)))
-        applied = await db.scalar(statement)
-        if not applied:
+        if not selected:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message="没有可撤销的操作",
+            )
+        try:
+            closure = graph.expand_selection(selected, action="undo")
+        except DependencyError as exc:
+            raise AppError(
+                code=ErrorCode.CHANGESET_STATE_INVALID,
+                message=str(exc) or "操作依赖无法满足",
+            ) from exc
+        by_id = {operation.id: operation for operation in operations}
+        effective: list[str] = []
+        for op_id in closure:
+            operation = by_id[op_id]
+            status = operation.status
+            if status == OpStatus.APPLIED.value:
+                effective.append(op_id)
+            elif status == OpStatus.SKIPPED.value:
+                continue
+            else:
+                raise AppError(
+                    code=ErrorCode.CHANGESET_STATE_INVALID,
+                    message=f"依赖操作未就绪: {op_id} ({status})",
+                    detail={"missing_dependency": op_id},
+                )
+        if not effective:
             raise AppError(
                 code=ErrorCode.CHANGESET_STATE_INVALID,
                 message="没有可撤销的操作",
             )
         changeset.status = ChangeSetStatus.APPLYING.value
         await db.commit()
-    return changeset
+    return changeset, effective

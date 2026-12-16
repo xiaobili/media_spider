@@ -181,6 +181,31 @@ def test_apply_and_undo_flow(
     assert all(op["status"] == "pending" for op in restored["operations"])
 
 
+def test_apply_subset_expands_mkdir_prerequisite(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    _, _, changeset_id = _setup_movie(
+        client, auth_headers, settings, media_root, library
+    )
+    changeset = client.get(f"/api/changesets/{changeset_id}").json()
+    move = next(op for op in changeset["operations"] if op["kind"] == "move")
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/apply",
+        json={"op_ids": [move["id"]]},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 202, response.text
+    finished = _wait(client, changeset_id, {"applied", "partially_applied", "failed"})
+    assert finished["status"] == "applied"
+    assert all(op["status"] == "applied" for op in finished["operations"])
+
+
 def test_apply_twice_is_rejected(
     client: TestClient,
     auth_headers: dict[str, str],
@@ -276,6 +301,37 @@ def test_apply_requires_csrf(
 
     assert response.status_code == 403
     assert response.json()["code"] == "CSRF_INVALID"
+
+
+def test_startup_cleanup_removes_orphan_backup_files(app, settings) -> None:
+    backup_dir = settings.backups_files_dir
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    orphan = backup_dir / "bak_orphan.bin"
+    orphan.write_bytes(b"orphan")
+    unrelated = backup_dir / "notes.txt"
+    unrelated.write_bytes(b"keep")
+
+    with TestClient(app):
+        pass
+
+    assert not orphan.exists()
+    assert unrelated.exists()
+
+
+def test_startup_cleanup_failure_is_best_effort(
+    app, settings, monkeypatch
+) -> None:
+    from app.services.backup_service import BackupStore
+
+    async def boom(self) -> int:
+        raise RuntimeError("cleanup failed")
+
+    monkeypatch.setattr(BackupStore, "cleanup_orphans", boom)
+
+    with TestClient(app) as test_client:
+        response = test_client.get("/api/health")
+
+    assert response.status_code == 200
 
 
 def test_partial_failure_visible_via_api(

@@ -97,34 +97,6 @@ def _target_parent(path: str | None) -> str | None:
     return parent or "/"
 
 
-def _include_required_mkdir(
-    selected: Sequence[ChangeOp],
-    changeset_ops: Sequence[ChangeOp],
-    status: str,
-) -> list[ChangeOp]:
-    selected_ids = {operation.id for operation in selected}
-    target_dirs = {
-        parent
-        for operation in selected
-        if (parent := _target_parent(operation.target_path)) is not None
-    }
-    result = list(selected)
-    for operation in changeset_ops:
-        if operation.id in selected_ids:
-            continue
-        if operation.kind != OpKind.MKDIR.value or operation.status != status:
-            continue
-        target = operation.target_path
-        if target is None:
-            continue
-        if any(
-            directory == target or directory.startswith(target + "/")
-            for directory in target_dirs
-        ):
-            result.append(operation)
-    return result
-
-
 async def _select_subtree_ops(
     db: AsyncSession,
     *,
@@ -152,14 +124,7 @@ async def _select_subtree_ops(
     if changeset is None:
         return None
     selected = [row for row in rows if row.changeset_id == changeset.id]
-    changeset_ops = list(
-        await db.scalars(
-            select(ChangeOp)
-            .where(ChangeOp.changeset_id == changeset.id)
-            .order_by(ChangeOp.created_at, ChangeOp.id)
-        )
-    )
-    return changeset, _include_required_mkdir(selected, changeset_ops, status)
+    return changeset, selected
 
 
 async def apply_item(

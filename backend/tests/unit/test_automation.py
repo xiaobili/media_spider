@@ -97,8 +97,9 @@ async def test_auto_chain_runs_plan_and_apply(
     async def fake_get_operations(_db: Any, _id: str) -> list[SimpleNamespace]:
         return ops
 
-    async def fake_begin_apply(_db: Any, **kwargs: Any) -> None:
+    async def fake_begin_apply(_db: Any, **kwargs: Any) -> tuple[Any, list[str]]:
         assert kwargs["op_ids"] == ["op_1"]
+        return SimpleNamespace(id="cs_1"), ["op_1"]
 
     async def fake_wait_changeset(*args: Any, **kwargs: Any) -> SimpleNamespace:
         return SimpleNamespace(id="cs_1", status="applied")
