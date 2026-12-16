@@ -1535,6 +1535,22 @@ class ListingEndpoint:
         self.list_calls = 0
         self.stat_calls = 0
 
+    async def capabilities(self, refresh: bool = False) -> EndpointCapabilities:
+        del refresh
+        return EndpointCapabilities(
+            list=True,
+            stat=True,
+            mkdir=True,
+            rename=True,
+            move=True,
+            upload=True,
+            write_text=True,
+            delete=True,
+            hash=True,
+            playback_url=False,
+            driver="local",
+        )
+
     async def list_dir(
         self, path: str, page: int = 1, page_size: int = 200
     ) -> DirPage:
@@ -1561,6 +1577,11 @@ class ListingEndpoint:
 async def test_target_exists_lists_each_directory_once(
     database: Database, tmp_path: Path
 ) -> None:
+    from app.domain.target import TargetContext, TargetKey
+    from app.pipeline.planning.endpoints import EndpointResolver
+    from app.pipeline.planning.naming import _resolve_target
+    from app.pipeline.planning.snapshot import DirectorySnapshot
+
     media = tmp_path / "media"
     media.mkdir()
     library_id, endpoint_id = await seed(
@@ -1571,15 +1592,15 @@ async def test_target_exists_lists_each_directory_once(
         library = await db.get(Library, library_id)
         endpoint = await db.get(Endpoint, endpoint_id)
         assert library is not None and endpoint is not None
-        planner = Planner(
-            db, library, endpoint, adapter, DEFAULT_TEMPLATES[MediaType.MOVIE]
-        )
-        reserved: set[str] = set()
+        context = TargetContext(endpoint.id, library.root_path)
+        resolver = EndpointResolver(db, endpoint, adapter)
+        snapshot = await DirectorySnapshot.preload(resolver, {context: {"/A"}})
+        reserved: set[TargetKey] = set()
 
-        first = await planner._resolve_target("/src/a.mkv", "/A/a.mkv", reserved)
-        second = await planner._resolve_target("/src/b.mkv", "/A/b.mkv", reserved)
+        first = _resolve_target("/src/a.mkv", "/A/a.mkv", context, snapshot, reserved)
+        second = _resolve_target("/src/b.mkv", "/A/b.mkv", context, snapshot, reserved)
 
-    assert first == "/A/a (1).mkv"
-    assert second == "/A/b.mkv"
+    assert first.path == "/A/a (1).mkv"
+    assert second.path == "/A/b.mkv"
     assert adapter.list_calls == 1
     assert adapter.stat_calls == 0

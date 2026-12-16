@@ -7,7 +7,7 @@ label on ``change_ops.payload_json["gate"]`` and counts ``stats.auto/review``.
 from collections.abc import Sequence
 
 from app.domain.enums import OpKind, OpStatus
-from app.pipeline.planner import OperationDraft
+from app.pipeline.planning.models import OperationDraft
 
 GATE_AUTO = "auto"
 GATE_REVIEW = "review"
