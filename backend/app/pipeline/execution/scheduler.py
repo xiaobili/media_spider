@@ -274,7 +274,8 @@ def build_operation_graph(nodes: Sequence[Node]) -> OperationGraph:
             elif candidate.path.startswith(prefix):
                 add_edge(mkdir_node.id, other.id)
 
-    # 2. Relationships between a released source path and targets on that path.
+    # 2. A releasing operation (rename/move source) precedes every operation
+    # occupying that same path as a target, including chained rename/move target.
     movers = [
         node for node in ordered if node.kind in _MOVE_KINDS and node.source is not None
     ]
@@ -285,13 +286,7 @@ def build_operation_graph(nodes: Sequence[Node]) -> OperationGraph:
         for occupant in targets:
             if occupant.id == mover.id or occupant.target != source_key:
                 continue
-            if occupant.kind in _MOVE_KINDS:
-                # Chain move: the operation producing the path runs before the
-                # operation that moves it onward.
-                add_edge(occupant.id, mover.id)
-            else:
-                # Writer/upload/mkdir after a move vacates the path.
-                add_edge(mover.id, occupant.id)
+            add_edge(mover.id, occupant.id)
 
     # 3. Serialize occupations of the same target key by their original order.
     groups: dict[TargetKey, list[Node]] = {}

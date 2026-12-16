@@ -257,9 +257,9 @@ def test_chain_moves_and_mkdir_order() -> None:
     )
     order = flattened_layers(graph)
     assert order.index("mkdir") < order.index("w")
-    assert order.index("m1") < order.index("m2")
+    assert order.index("m2") < order.index("m1")
     reverse_order = flattened_layers(graph, reverse=True)
-    assert reverse_order.index("m2") < reverse_order.index("m1")
+    assert reverse_order.index("m1") < reverse_order.index("m2")
     assert reverse_order.index("w") < reverse_order.index("mkdir")
 
 
@@ -284,7 +284,8 @@ def test_selection_expands_dependency_closure() -> None:
         ]
     )
     assert graph.expand_selection(["w"], action="apply") == ["mkdir", "w"]
-    assert graph.expand_selection(["m1"], action="undo") == ["m2", "m1"]
+    assert graph.expand_selection(["m1"], action="apply") == ["m2", "m1"]
+    assert graph.expand_selection(["m2"], action="undo") == ["m1", "m2"]
 
 
 def test_expand_selection_returns_empty_and_rejects_unknown() -> None:
