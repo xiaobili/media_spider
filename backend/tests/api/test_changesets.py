@@ -391,6 +391,53 @@ def test_patch_requires_a_field_and_csrf(
     assert no_csrf.json()["code"] == "CSRF_INVALID"
 
 
+def test_patch_conflicting_target_returns_409(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    movie_library = _create_movie_library(
+        client, auth_headers, library["endpoint_id"]
+    )
+    _write(media_root / "Movies" / "A" / "old.mkv")
+    _write(media_root / "Movies" / "B" / "old.mkv")
+    _insert_movie(
+        settings.db_path,
+        movie_library,
+        name="A",
+        file_path="/A/old.mkv",
+        year=2020,
+    )
+    _insert_movie(
+        settings.db_path,
+        movie_library,
+        name="B",
+        file_path="/B/old.mkv",
+        year=2021,
+    )
+    changeset = _plan(client, auth_headers, movie_library).json()
+    moves = [op for op in changeset["operations"] if op["kind"] == "move"]
+    assert len(moves) == 2
+    first, second = moves
+
+    response = client.patch(
+        f"/api/changesets/{changeset['id']}/operations/{first['id']}",
+        json={"target_path": second["target_path"]},
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "PATH_CONFLICT"
+    assert second["id"] in body["message"]
+    detail = client.get(f"/api/changesets/{changeset['id']}").json()
+    stored = next(op for op in detail["operations"] if op["id"] == first["id"])
+    assert stored["target_path"] == first["target_path"]
+    assert stored["status"] == "pending"
+
+
 def test_changeset_not_found(client: TestClient) -> None:
     response = client.get("/api/changesets/cs_missing")
 

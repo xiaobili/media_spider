@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -18,7 +19,7 @@ from app.core.errors import (
     PreflightError,
     ValidationError,
 )
-from app.core.paths import normalize_logical_path
+from app.core.paths import InvalidPathError, normalize_logical_path
 from app.db.models import (
     ChangeOp,
     ChangeSet,
@@ -27,8 +28,15 @@ from app.db.models import (
     MediaFile,
     Run,
 )
+from app.domain.changeset import parse_payload
+from app.domain.digests import canonical_text_digest
 from app.domain.enums import ChangeSetStatus, OpKind, OpStatus
+from app.domain.target import TargetContext, normalize_target_context
+from app.pipeline.execution.scheduler import dependency_node
 from app.pipeline.planner import OperationDraft, Planner
+from app.pipeline.planning.endpoints import EndpointResolver
+from app.pipeline.planning.preflight import PreflightService
+from app.pipeline.planning.snapshot import DirectorySnapshot
 from app.services import gating_service, naming_service
 from app.services.endpoint_service import build_adapter
 
@@ -72,6 +80,82 @@ def auto_operation_ids(operations: Sequence[ChangeOp]) -> list[str]:
         if operation.status == OpStatus.PENDING.value
         and _operation_payload(operation).get("gate") == gating_service.GATE_AUTO
     ]
+
+
+def _dirname(path: str) -> str:
+    parent, _, _ = path.rpartition("/")
+    return parent or "/"
+
+
+def _validate_payload(kind: str, payload: dict[str, Any]) -> None:
+    try:
+        parse_payload(kind, payload)
+    except PydanticValidationError as exc:
+        raise ValidationError(f"操作负载不合法: {exc}") from exc
+
+
+def _preload_directories(
+    operation: OperationDraft, default_context: TargetContext
+) -> dict[TargetContext, set[str]]:
+    payload = operation.payload if isinstance(operation.payload, dict) else {}
+    directories: dict[TargetContext, set[str]] = {}
+    target_context = normalize_target_context(
+        payload.get("target"), default_context
+    )
+    target_path = operation.target_path
+    if isinstance(target_path, str) and target_path:
+        try:
+            normalized = normalize_logical_path(target_path)
+        except InvalidPathError:
+            pass
+        else:
+            directory = (
+                normalized
+                if operation.kind == OpKind.MKDIR.value
+                else _dirname(normalized)
+            )
+            directories.setdefault(target_context, set()).add(directory)
+    if (
+        operation.kind in (OpKind.RENAME.value, OpKind.MOVE.value)
+        and isinstance(operation.source_path, str)
+        and operation.source_path
+    ):
+        raw_source = payload.get("source")
+        if raw_source is None:
+            raw_source = payload.get("target")
+        source_context = normalize_target_context(raw_source, default_context)
+        try:
+            normalized_source = normalize_logical_path(operation.source_path)
+        except InvalidPathError:
+            pass
+        else:
+            directories.setdefault(source_context, set()).add(
+                _dirname(normalized_source)
+            )
+    return directories
+
+
+async def _find_conflicting_operation(
+    db: AsyncSession,
+    *,
+    changeset_id: str,
+    operation_id: str,
+    candidate: OperationDraft,
+    default_context: TargetContext,
+) -> str | None:
+    candidate_node = dependency_node(candidate, 0, default_context)
+    candidate_key = candidate_node.target
+    if candidate_key is None:
+        return None
+    others = await get_operations(db, changeset_id)
+    for index, other in enumerate(others):
+        if other.id == operation_id:
+            continue
+        node = dependency_node(other, index + 1, default_context)
+        for key in (node.target, node.source):
+            if key is not None and key == candidate_key:
+                return other.id
+    return None
 
 
 async def delete_changeset(database: Any, changeset_id: str) -> None:
@@ -165,8 +249,14 @@ async def create_changeset(
         planner = Planner(
             db, library, endpoint, adapter, template, public_base_url=public_base_url
         )
-        draft = await planner.plan(item_ids)
-        operations = await planner.preflight(draft.operations)
+        draft, snapshot, resolver = await planner.async_plan(item_ids)
+        try:
+            preflight = PreflightService(
+                db, library, endpoint, resolver, snapshot
+            )
+            operations = await preflight.preflight(draft.operations)
+        finally:
+            await resolver.close()
     finally:
         await close_adapter(adapter)
 
@@ -228,6 +318,19 @@ async def create_changeset(
         payload = dict(operation.payload)
         payload["reason"] = operation.reason
         payload.setdefault("enabled", operation.status != OpStatus.SKIPPED.value)
+        content_sha256 = operation.content_sha256
+        if content_sha256 is None:
+            raw_sha = payload.get("content_sha256")
+            if isinstance(raw_sha, str) and raw_sha:
+                content_sha256 = raw_sha
+        if operation.kind == OpKind.WRITE_TEXT.value:
+            if content_sha256 is None:
+                content = payload.get("content")
+                if isinstance(content, str):
+                    content_sha256 = canonical_text_digest(content)
+            if content_sha256 is not None:
+                payload["content_sha256"] = content_sha256
+        _validate_payload(operation.kind, payload)
         db.add(
             ChangeOp(
                 changeset_id=changeset.id,
@@ -239,6 +342,7 @@ async def create_changeset(
                 payload_json=payload,
                 confidence=operation.confidence,
                 status=operation.status,
+                content_sha256=content_sha256,
                 error=operation.error,
             )
         )
@@ -266,6 +370,7 @@ async def get_operations(db: AsyncSession, changeset_id: str) -> list[ChangeOp]:
 async def _operation_draft(
     db: AsyncSession, operation: ChangeOp
 ) -> OperationDraft:
+    payload = operation.payload_json or {}
     source_size: int | None = None
     source_mtime_ms: int | None = None
     if operation.source_path is not None and operation.item_id is not None:
@@ -278,7 +383,19 @@ async def _operation_draft(
         if media_file is not None:
             source_size = media_file.size
             source_mtime_ms = media_file.mtime_ms
-    payload = operation.payload_json or {}
+    if source_size is None:
+        raw_size = payload.get("source_size")
+        if isinstance(raw_size, int) and not isinstance(raw_size, bool):
+            source_size = raw_size
+    if source_mtime_ms is None:
+        raw_mtime = payload.get("source_mtime_ms")
+        if isinstance(raw_mtime, int) and not isinstance(raw_mtime, bool):
+            source_mtime_ms = raw_mtime
+    content_sha256 = operation.content_sha256
+    if content_sha256 is None:
+        raw_sha = payload.get("content_sha256")
+        if isinstance(raw_sha, str) and raw_sha:
+            content_sha256 = raw_sha
     return OperationDraft(
         kind=operation.kind,
         item_id=operation.item_id,
@@ -292,6 +409,7 @@ async def _operation_draft(
         error=operation.error,
         source_size=source_size,
         source_mtime_ms=source_mtime_ms,
+        content_sha256=content_sha256,
     )
 
 
@@ -332,6 +450,7 @@ async def update_operation(
     endpoint = await db.get(Endpoint, library.endpoint_id)
     if endpoint is None:
         raise NotFoundError("端点不存在")
+    default_context = TargetContext(endpoint.id, library.root_path)
 
     new_target_path = operation.target_path
     new_kind = operation.kind
@@ -356,6 +475,39 @@ async def update_operation(
     if enabled is not None:
         current_enabled = enabled
     payload["enabled"] = current_enabled
+    if new_kind == OpKind.WRITE_TEXT.value:
+        content = payload.get("content")
+        if isinstance(content, str) and not payload.get("content_sha256"):
+            payload["content_sha256"] = canonical_text_digest(content)
+    _validate_payload(new_kind, payload)
+
+    if target_provided:
+        probe = OperationDraft(
+            kind=new_kind,
+            item_id=operation.item_id,
+            role=operation.role,
+            source_path=operation.source_path,
+            target_path=new_target_path,
+            payload=payload,
+            confidence=operation.confidence,
+            reason=payload.get("reason"),
+        )
+        conflicting_id = await _find_conflicting_operation(
+            db,
+            changeset_id=changeset_id,
+            operation_id=operation.id,
+            candidate=probe,
+            default_context=default_context,
+        )
+        if conflicting_id is not None:
+            raise AppError(
+                code=ErrorCode.PATH_CONFLICT,
+                message=f"目标路径与操作 {conflicting_id} 冲突: {new_target_path}",
+                detail={
+                    "conflicting_op_id": conflicting_id,
+                    "target_path": new_target_path,
+                },
+            )
 
     if not current_enabled:
         status = OpStatus.SKIPPED.value
@@ -367,26 +519,33 @@ async def update_operation(
         # writer lock across every network round trip, making unrelated writers
         # (an apply, the session touch) fail with "database is locked".
         draft = await _operation_draft(db, operation)
+        candidate = replace(
+            draft,
+            kind=new_kind,
+            target_path=new_target_path,
+            payload=payload,
+            status=OpStatus.PENDING.value,
+            error=None,
+        )
+        directories = _preload_directories(candidate, default_context)
         adapter = build_adapter(endpoint)
+        resolver = EndpointResolver(db, endpoint, adapter)
         try:
-            planner = Planner(db, library, endpoint, adapter, "")
-            checked = await planner.preflight(
-                [
-                    replace(
-                        draft,
-                        kind=new_kind,
-                        target_path=new_target_path,
-                        payload=payload,
-                        status=OpStatus.PENDING.value,
-                        error=None,
-                    )
-                ]
+            snapshot = await DirectorySnapshot.preload(resolver, directories)
+            service = PreflightService(
+                db, library, endpoint, resolver, snapshot
             )
+            checked = await service.preflight([candidate])
             result = checked[0]
         finally:
+            await resolver.close()
             await close_adapter(adapter)
         status = result.status
         error = result.error
+        if result.content_sha256 is not None:
+            operation.content_sha256 = result.content_sha256
+            if new_kind == OpKind.WRITE_TEXT.value:
+                payload["content_sha256"] = result.content_sha256
         if status == OpStatus.PENDING.value and not payload.get("gate"):
             [payload["gate"]] = gating_service.assign_gates(
                 [result],

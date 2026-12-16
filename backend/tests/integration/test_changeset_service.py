@@ -1,4 +1,5 @@
 import asyncio
+import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -6,8 +7,11 @@ import pytest
 from app.core.errors import AppError, ErrorCode, PreflightError
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
 from app.db.session import Database
-from app.pipeline.planner import Planner
+from app.domain.digests import canonical_text_digest
+from app.domain.target import TargetContext, TargetKey
+from app.pipeline.planning.preflight import PreflightService
 from app.services import changeset_service
+from app.services.artifact_service import record_artifact
 from sqlalchemy import func, select, text
 
 
@@ -267,14 +271,14 @@ async def test_update_operation_does_not_lock_writes_during_preflight(
         release = asyncio.Event()
 
         async def blocking_preflight(
-            planner: Planner, operations: object
+            service: PreflightService, operations: object
         ) -> list[object]:
-            await planner.db.execute(text("select 1"))
+            await service.db.execute(text("select 1"))
             inside.set()
             await release.wait()
             return [replace(op, status="pending") for op in operations]  # type: ignore[arg-type]
 
-        monkeypatch.setattr(Planner, "preflight", blocking_preflight)
+        monkeypatch.setattr(PreflightService, "preflight", blocking_preflight)
 
         async def patch() -> None:
             async with database.session_factory() as db:
@@ -377,3 +381,138 @@ async def test_failed_operation_is_persisted(
         )
 
     assert failed and failed[0].error == "源文件不存在"
+
+
+async def test_generated_plan_reuses_artifacts_across_changesets(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, endpoint_id = await seed(database, media)
+    await add_movie(database, library_id, name="A", file_path="/A/old.mkv")
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.strm_options_json = {"metadata_target": "source"}
+        await db.commit()
+
+    async with database.session_factory() as db:
+        first = await changeset_service.create_changeset(
+            db, library_id=library_id
+        )
+        first_ops = await changeset_service.get_operations(db, first.id)
+        first_id = first.id
+
+    nfo_op = next(op for op in first_ops if op.role == "movie_nfo")
+    content = nfo_op.payload_json["content"]
+    digest = canonical_text_digest(content)
+    assert nfo_op.content_sha256 == digest
+    encoded = content.encode()
+    target_fs = media / "Movies" / nfo_op.target_path.lstrip("/")
+    target_fs.parent.mkdir(parents=True, exist_ok=True)
+    target_fs.write_bytes(encoded)
+    os.utime(target_fs, ns=(1_700_000_000_000 * 1_000_000,) * 2)
+
+    context = TargetContext(endpoint_id, "/Movies")
+    key = TargetKey.build(context, nfo_op.target_path)
+    async with database.session_factory() as db:
+        await record_artifact(
+            db,
+            key=key,
+            content_sha256=digest,
+            source_url=None,
+            size=len(encoded),
+            mtime_ms=None,
+            op_id=nfo_op.id,
+            changeset_id=first_id,
+        )
+        await db.commit()
+
+    async with database.session_factory() as db:
+        second = await changeset_service.create_changeset(
+            db, library_id=library_id
+        )
+        second_ops = await changeset_service.get_operations(db, second.id)
+
+    nfo_ops = [op for op in second_ops if op.role == "movie_nfo"]
+    assert nfo_ops and all(op.status == "skipped" for op in nfo_ops)
+    assert all(
+        op.status != "pending"
+        for op in second_ops
+        if op.kind == "write_text"
+    )
+    assert second.stats_json["skipped_noop"] >= 2
+    assert any(op.status == "pending" for op in second_ops)
+
+
+async def test_patch_rejects_conflicting_target_in_same_changeset(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    write(media / "Movies" / "B" / "old.mkv")
+    library_id, _ = await seed(database, media)
+    await add_movie(
+        database, library_id, name="A", file_path="/A/old.mkv", year=2020
+    )
+    await add_movie(
+        database, library_id, name="B", file_path="/B/old.mkv", year=2021
+    )
+
+    async with database.session_factory() as db:
+        changeset = await changeset_service.create_changeset(
+            db, library_id=library_id
+        )
+        operations = await changeset_service.get_operations(db, changeset.id)
+        moves = [op for op in operations if op.kind == "move"]
+        assert len(moves) == 2
+        first, second = moves
+        original_target = first.target_path
+        second_id = second.id
+        second_target = second.target_path
+
+        with pytest.raises(AppError) as error:
+            await changeset_service.update_operation(
+                db,
+                changeset_id=changeset.id,
+                operation_id=first.id,
+                target_path=second_target,
+                target_provided=True,
+            )
+
+        assert error.value.code is ErrorCode.PATH_CONFLICT
+        assert second_id in error.value.message
+
+    async with database.session_factory() as db:
+        stored = await db.get(ChangeOp, first.id)
+    assert stored is not None
+    assert stored.target_path == original_target
+    assert stored.status == "pending"
+
+
+async def test_target_missing_new_write_pending(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id, _ = await seed(database, media)
+    await add_movie(
+        database, library_id, name="A", file_path="/A/old.mkv", year=2020
+    )
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        library.strm_options_json = {"metadata_target": "source"}
+        await db.commit()
+        changeset = await changeset_service.create_changeset(
+            db, library_id=library_id
+        )
+        operations = await changeset_service.get_operations(db, changeset.id)
+
+    nfo_op = next(op for op in operations if op.role == "movie_nfo")
+    assert nfo_op.target_path == "/A (2020)/movie.nfo"
+    assert nfo_op.status == "pending"
+    assert nfo_op.error is None
+    assert nfo_op.content_sha256 == canonical_text_digest(
+        nfo_op.payload_json["content"]
+    )
