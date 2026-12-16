@@ -69,19 +69,30 @@ def _operation_field(operation: Any, name: str) -> Any:
     return getattr(operation, name, None)
 
 
-def target_key_for(operation: Any, default: TargetContext) -> TargetKey | None:
-    """Build the artifact key for an operation's target path and context."""
-    target_path = _operation_field(operation, "target_path")
-    if not isinstance(target_path, str) or not target_path:
+def target_key_for(
+    operation: Any, default: TargetContext, *, source: bool = False
+) -> TargetKey | None:
+    """Build the artifact key for an operation's target or source path."""
+    path = _operation_field(
+        operation, "source_path" if source else "target_path"
+    )
+    if not isinstance(path, str) or not path:
         return None
     payload = _operation_field(operation, "payload_json")
-    raw_target: Any = None
+    if payload is None:
+        payload = _operation_field(operation, "payload")
+    raw_context: Any = None
+    field = "source" if source else "target"
     if isinstance(payload, Mapping):
-        raw_target = payload.get("target")
+        raw_context = payload.get(field)
+        if source and raw_context is None:
+            raw_context = payload.get("target")
     elif payload is not None:
-        raw_target = getattr(payload, "target", None)
-    context = normalize_target_context(raw_target, default)
+        raw_context = getattr(payload, field, None)
+        if source and raw_context is None:
+            raw_context = getattr(payload, "target", None)
+    context = normalize_target_context(raw_context, default)
     try:
-        return TargetKey.build(context, target_path)
+        return TargetKey.build(context, path)
     except InvalidPathError:
         return None

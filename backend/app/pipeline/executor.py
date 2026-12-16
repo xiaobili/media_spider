@@ -9,7 +9,6 @@ import asyncio
 import hashlib
 import os
 import tempfile
-from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -48,7 +47,12 @@ from app.domain.changeset import (
 )
 from app.domain.digests import canonical_text_digest, text_content_matches
 from app.domain.enums import ItemKind, OpKind, OpStatus
-from app.domain.target import TargetContext, TargetKey, normalize_target_context
+from app.domain.target import (
+    TargetContext,
+    TargetKey,
+    normalize_target_context,
+    target_key_for,
+)
 from app.domain.values import FileInfo
 from app.pipeline import strm as strm_gen
 from app.pipeline.execution.inverses import (
@@ -84,13 +88,6 @@ BACKUP_LIMIT_BYTES = 20 * 1024 * 1024
 DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 IMAGE_DOWNLOAD_ATTEMPTS = 3
 IMAGE_RETRY_STATUSES = {429, 500, 502, 503, 504}
-KIND_ORDER = {
-    OpKind.MKDIR.value: 0,
-    OpKind.RENAME.value: 1,
-    OpKind.MOVE.value: 1,
-    OpKind.WRITE_TEXT.value: 2,
-    OpKind.UPLOAD.value: 2,
-}
 
 
 class ExecutionError(Exception):
@@ -246,18 +243,9 @@ class ChangesetExecutor:
     def _artifact_key(
         self, operation: ChangeOp, *, source: bool = False
     ) -> TargetKey | None:
-        payload = operation.payload_json or {}
-        raw_context = payload.get("source") if source else payload.get("target")
-        if source and raw_context is None:
-            raw_context = payload.get("target")
-        context = normalize_target_context(raw_context, self._default_context())
-        path = operation.source_path if source else operation.target_path
-        if not isinstance(path, str) or not path:
-            return None
-        try:
-            return TargetKey.build(context, path)
-        except InvalidPathError:
-            return None
+        return target_key_for(
+            operation, self._default_context(), source=source
+        )
 
     def _normalized_payload(self, operation: ChangeOp) -> Any:
         """Fill legacy defaults and validate the persisted payload."""
@@ -1111,7 +1099,7 @@ class ChangesetExecutor:
             location = target_location(context, target_path)
             existing = await adapter.stat(adapter_path)
             if existing is not None and operation.role == "strm":
-                # An existing STRM is authoritative (see Planner.preflight).
+                # An existing STRM is authoritative (see PreflightService).
                 # Skip before resolving a direct URL so no provider request is
                 # made for a file that will not be written.
                 return ApplyResult(
@@ -1443,20 +1431,3 @@ class ChangesetExecutor:
                 .order_by(ChangeOp.created_at, ChangeOp.id)
             )
             return list(await db.scalars(statement))
-
-    @staticmethod
-    def _group_operations(
-        operations: Sequence[ChangeOp], *, reverse: bool
-    ) -> list[list[ChangeOp]]:
-        groups: dict[str, list[ChangeOp]] = defaultdict(list)
-        for operation in operations:
-            groups[operation.item_id or operation.id].append(operation)
-        result: list[list[ChangeOp]] = []
-        for group in groups.values():
-            ordered = sorted(
-                group, key=lambda op: (KIND_ORDER.get(op.kind, 9), op.id)
-            )
-            if reverse:
-                ordered.reverse()
-            result.append(ordered)
-        return result

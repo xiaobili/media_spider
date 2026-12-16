@@ -22,7 +22,11 @@ from app.domain.enums import (
     OpKind,
     OpStatus,
 )
-from app.pipeline.planner import OperationDraft, Planner
+from app.domain.target import TargetContext, normalize_target_context
+from app.pipeline.planning.endpoints import EndpointResolver
+from app.pipeline.planning.models import OperationDraft
+from app.pipeline.planning.preflight import PreflightService
+from app.pipeline.planning.snapshot import DirectorySnapshot
 from app.services.endpoint_service import build_adapter
 
 
@@ -216,6 +220,40 @@ def _context(endpoint: Endpoint, library: Library) -> dict[str, str]:
     return {"endpoint_id": endpoint.id, "root_path": library.root_path}
 
 
+def _preload_directories(
+    operations: Sequence[OperationDraft], default_context: TargetContext
+) -> dict[TargetContext, set[str]]:
+    directories: dict[TargetContext, set[str]] = {}
+    for operation in operations:
+        payload = operation.payload if isinstance(operation.payload, dict) else {}
+        target_context = normalize_target_context(
+            payload.get("target"), default_context
+        )
+        target_path = operation.target_path
+        if isinstance(target_path, str) and target_path:
+            directory = (
+                target_path
+                if operation.kind == OpKind.MKDIR.value
+                else (_target_parent(target_path) or "/")
+            )
+            directories.setdefault(target_context, set()).add(directory)
+        if (
+            operation.kind in (OpKind.RENAME.value, OpKind.MOVE.value)
+            and isinstance(operation.source_path, str)
+            and operation.source_path
+        ):
+            raw_source = payload.get("source")
+            if raw_source is None:
+                raw_source = payload.get("target")
+            source_context = normalize_target_context(
+                raw_source, default_context
+            )
+            directories.setdefault(source_context, set()).add(
+                _target_parent(operation.source_path) or "/"
+            )
+    return directories
+
+
 async def rename_item(
     db: AsyncSession, item_id: str, target_path: str
 ) -> tuple[ChangeSet, list[str]]:
@@ -294,11 +332,17 @@ async def rename_item(
         )
     )
 
+    default_context = TargetContext(endpoint.id, library.root_path)
     adapter = build_adapter(endpoint)
+    resolver = EndpointResolver(db, endpoint, adapter)
     try:
-        planner = Planner(db, library, endpoint, adapter, "")
-        checked = await planner.preflight(drafts)
+        snapshot = await DirectorySnapshot.preload(
+            resolver, _preload_directories(drafts, default_context)
+        )
+        service = PreflightService(db, library, endpoint, resolver, snapshot)
+        checked = await service.preflight(drafts)
     finally:
+        await resolver.close()
         await close_adapter(adapter)
 
     video_op = checked[-1]

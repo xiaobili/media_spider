@@ -27,6 +27,7 @@ def _response(code: int = 200, data=None, message: str = "") -> httpx.Response:
 class FakeOpenList:
     def __init__(self) -> None:
         self.fs: dict[str, dict] = {"/": {"is_dir": True}}
+        self.raw_paths: list[str] = []
         for directory in ("/TV", "/TV/Show", "/TV/Show/Season 01"):
             self.add_dir(directory)
 
@@ -102,6 +103,7 @@ class FakeOpenList:
 
     def raw_route(self, request: httpx.Request) -> httpx.Response:
         path = request.url.params["path"]
+        self.raw_paths.append(path)
         entry = self.fs[path]
         return httpx.Response(200, content=entry["data"])
 
@@ -282,6 +284,105 @@ async def test_openlist_scan_plan_apply_undo(tmp_path: Path) -> None:
         assert "/TV/Show/Season 01/e01.mkv" in fake.fs
         assert "/TV/Show/Season 01/e01.srt" in fake.fs
         assert "/TV/Show/Season 01/Show - S01E01.mkv" not in fake.fs
+        async with database.session_factory() as db:
+            restored = await db.get(type(changeset), changeset.id)
+        assert restored is not None and restored.status == "undone"
+        assert fake.raw_paths == []
+    finally:
+        await database.dispose()
+
+
+@respx.mock
+async def test_openlist_no_hash_write_text_apply_undo_never_downloads(
+    tmp_path: Path,
+) -> None:
+    fake = FakeOpenList()
+    fake.add_dir("/Movies")
+    fake.add_dir("/Movies/A")
+    fake.add_file("/Movies/A/old.mkv", b"v" * (2 * 1024 * 1024))
+    register(fake)
+
+    set_secret_key("test-secret")
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'openlist-hash.db'}")
+    await database.create_all()
+    try:
+        async with database.session_factory() as db:
+            endpoint = Endpoint(
+                name="openlist-nohash",
+                kind="openlist",
+                base_url="http://openlist.local",
+                root_path="/",
+                credentials_enc=SecretCipher("test-secret").encrypt(
+                    json.dumps({"token": "token"})
+                ),
+            )
+            db.add(endpoint)
+            await db.flush()
+            library = Library(
+                name="Movies",
+                endpoint_id=endpoint.id,
+                root_path="/Movies",
+                media_type="movie",
+                write_concurrency=2,
+                scan_options_json={"min_size_mb": 0},
+                strm_options_json={"metadata_target": "source"},
+            )
+            db.add(library)
+            await db.flush()
+            item = MediaItem(
+                library_id=library.id,
+                kind="movie",
+                source_path="/A",
+                parsed_title="A",
+                year=2026,
+                status="matched",
+                metadata_json={"title": "A", "year": 2026},
+                confidence=90,
+            )
+            db.add(item)
+            await db.flush()
+            db.add(
+                MediaFile(
+                    item_id=item.id,
+                    path="/A/old.mkv",
+                    role="video",
+                    size=2 * 1024 * 1024,
+                    mtime_ms=1_700_000_000_000,
+                    last_seen_at="2026-01-01T00:00:00.000Z",
+                )
+            )
+            await db.commit()
+            changeset = await create_changeset(db, library_id=library.id)
+            operations = await get_operations(db, changeset.id)
+            assert {op.kind for op in operations} >= {"mkdir", "move", "write_text"}
+
+        executor, adapter = await make_executor(
+            database, library, endpoint, tmp_path / "backups"
+        )
+        try:
+            capabilities = await adapter.capabilities(refresh=False)
+            assert capabilities.hash is False
+            await executor.apply(changeset.id)
+        finally:
+            await close_adapter(adapter)
+
+        assert "/Movies/A (2026)/A (2026).mkv" in fake.fs
+        assert "/Movies/A (2026)/movie.nfo" in fake.fs
+        assert "/Movies/A/old.mkv" not in fake.fs
+        assert fake.raw_paths == []
+
+        executor, adapter = await make_executor(
+            database, library, endpoint, tmp_path / "backups"
+        )
+        try:
+            await executor.undo(changeset.id)
+        finally:
+            await close_adapter(adapter)
+
+        assert "/Movies/A/old.mkv" in fake.fs
+        assert "/Movies/A (2026)/A (2026).mkv" not in fake.fs
+        assert "/Movies/A (2026)/movie.nfo" not in fake.fs
+        assert fake.raw_paths == []
         async with database.session_factory() as db:
             restored = await db.get(type(changeset), changeset.id)
         assert restored is not None and restored.status == "undone"

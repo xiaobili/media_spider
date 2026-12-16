@@ -1,5 +1,7 @@
 from app.core.paths import normalize_logical_path
+from app.domain.target import TargetContext, TargetKey, target_key_for
 from app.domain.values import FileInfo, compute_fingerprint, content_key
+from app.pipeline.planning.models import OperationDraft
 
 
 def test_file_info_is_frozen() -> None:
@@ -44,3 +46,44 @@ def test_content_key_falls_back_to_size_and_mtime() -> None:
 
 def test_content_key_falls_back_to_size_and_basename() -> None:
     assert content_key(size=100, mtime_ms=None, basename="a.mkv") == "size:100|name:a.mkv"
+
+
+def test_target_key_for_resolves_draft_target_and_source_contexts() -> None:
+    default = TargetContext("ep-main", "/Movies")
+    draft = OperationDraft(
+        kind="move",
+        item_id=None,
+        role=None,
+        source_path="/A/old.mkv",
+        target_path="/B/new.mkv",
+        payload={
+            "source": {"endpoint_id": "ep-mirror", "root_path": "/Mirror"},
+            "target": {"endpoint_id": "ep-strm", "root_path": "/STRM"},
+        },
+    )
+
+    assert target_key_for(draft, default) == TargetKey(
+        "ep-strm", "/STRM", "/B/new.mkv"
+    )
+    assert target_key_for(draft, default, source=True) == TargetKey(
+        "ep-mirror", "/Mirror", "/A/old.mkv"
+    )
+
+
+def test_target_key_for_falls_back_to_default_context() -> None:
+    default = TargetContext("ep-main", "/Movies")
+    draft = OperationDraft(
+        kind="move",
+        item_id=None,
+        role=None,
+        source_path="/A/old.mkv",
+        target_path="/B/new.mkv",
+        payload={},
+    )
+
+    assert target_key_for(draft, default) == TargetKey(
+        "ep-main", "/Movies", "/B/new.mkv"
+    )
+    assert target_key_for(draft, default, source=True) == TargetKey(
+        "ep-main", "/Movies", "/A/old.mkv"
+    )
