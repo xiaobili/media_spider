@@ -67,13 +67,13 @@ async def create_changeset(
         auto_ids = changeset_service.auto_operation_ids(operations)
         if auto_ids:
             try:
-                changeset = await changeset_service.begin_apply(
+                changeset, effective_ids = await changeset_service.begin_apply(
                     db, changeset_id=changeset.id, op_ids=auto_ids
                 )
             except AppError:
                 pass
             else:
-                manager.start_apply(changeset.id, auto_ids)
+                manager.start_apply(changeset.id, effective_ids)
     return await _to_dto(db, changeset, operations)
 
 
@@ -158,13 +158,13 @@ async def apply_changeset(
     db: AsyncSession = Depends(get_db_session),
 ) -> ChangeSetAckDTO:
     op_ids = payload.op_ids if payload is not None else None
-    changeset = await changeset_service.begin_apply(
+    changeset, effective_ids = await changeset_service.begin_apply(
         db, changeset_id=changeset_id, op_ids=op_ids
     )
     manager = request.app.state.apply_manager
     if manager is None:
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
-    manager.start_apply(changeset.id, op_ids)
+    manager.start_apply(changeset.id, effective_ids)
     return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 
@@ -194,11 +194,11 @@ async def undo_changeset(
     db: AsyncSession = Depends(get_db_session),
 ) -> ChangeSetAckDTO:
     op_ids = payload.op_ids if payload is not None else None
-    changeset = await changeset_service.begin_undo(
+    changeset, effective_ids = await changeset_service.begin_undo(
         db, changeset_id=changeset_id, op_ids=op_ids
     )
     manager = request.app.state.apply_manager
     if manager is None:
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
-    manager.start_undo(changeset.id, op_ids)
+    manager.start_undo(changeset.id, effective_ids)
     return ChangeSetAckDTO(id=changeset.id, status="undoing")

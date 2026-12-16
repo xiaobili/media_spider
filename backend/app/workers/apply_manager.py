@@ -6,12 +6,16 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.adapters.base import close_adapter
 from app.core.config import Settings
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
 from app.db.session import Database, retry_on_sqlite_busy
+from app.pipeline.execution.status import (
+    changeset_status_after_apply,
+    changeset_status_after_undo,
+)
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
 from app.services import emby_service, notification_service
 from app.services.backup_service import BackupStore
@@ -107,25 +111,16 @@ class ApplyManager:
                 "changeset execution failed",
                 extra={"event": "changeset.execution", "changeset_id": changeset_id},
             )
-            await self._fail(changeset_id, exc)
+            await self._fail(changeset_id, exc, action=action)
 
-    async def _fail(self, changeset_id: str, exc: Exception) -> None:
+    async def _fail(
+        self, changeset_id: str, exc: Exception, *, action: str | None = None
+    ) -> None:
         async def persist() -> bool:
             async with self.database.session_factory() as db:
                 changeset = await db.get(ChangeSet, changeset_id)
                 if changeset is None or changeset.status != "applying":
                     return False
-                pending = await db.scalar(
-                    select(func.count())
-                    .select_from(ChangeOp)
-                    .where(
-                        ChangeOp.changeset_id == changeset_id,
-                        ChangeOp.status == "pending",
-                    )
-                )
-                changeset.status = (
-                    "partially_applied" if int(pending or 0) > 0 else "failed"
-                )
                 running = (
                     await db.scalars(
                         select(ChangeOp).where(
@@ -134,12 +129,33 @@ class ApplyManager:
                         )
                     )
                 ).all()
+                is_undo = action == "undo" or any(
+                    (operation.payload_json or {}).get("action") == "undo"
+                    for operation in running
+                )
+                error_text = str(exc) or exc.__class__.__name__
                 for operation in running:
-                    operation.status = "failed"
-                    operation.error = str(exc) or exc.__class__.__name__
+                    if is_undo:
+                        operation.status = "applied"
+                        operation.error = f"撤销失败: {error_text}"
+                    else:
+                        operation.status = "failed"
+                        operation.error = error_text
                     payload: dict[str, Any] = dict(operation.payload_json or {})
                     payload.pop("action", None)
                     operation.payload_json = payload
+                operations = list(
+                    await db.scalars(
+                        select(ChangeOp).where(
+                            ChangeOp.changeset_id == changeset_id
+                        )
+                    )
+                )
+                changeset.status = (
+                    changeset_status_after_undo(operations)
+                    if is_undo
+                    else changeset_status_after_apply(operations)
+                )
                 await db.commit()
                 return True
 

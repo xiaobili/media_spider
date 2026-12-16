@@ -149,7 +149,7 @@ async def _add_changeset(
         }
 
 
-async def test_apply_item_selects_subtree_and_required_mkdir(
+async def test_apply_item_selects_subtree_ops(
     database: Database,
 ) -> None:
     ids = await _seed_tree(database)
@@ -165,7 +165,7 @@ async def test_apply_item_selects_subtree_and_required_mkdir(
         changeset, op_ids = await item_service.apply_item(db, ids["show"])
 
     assert changeset.id == ops["changeset"]
-    assert set(op_ids) == {ops["mkdir"], ops["move"], ops["nfo"]}
+    assert set(op_ids) == {ops["move"], ops["nfo"]}
 
 
 async def test_apply_item_from_episode_selects_whole_show(
@@ -184,7 +184,7 @@ async def test_apply_item_from_episode_selects_whole_show(
         changeset, op_ids = await item_service.apply_item(db, ids["episode"])
 
     assert changeset.id == ops["changeset"]
-    assert set(op_ids) == {ops["mkdir"], ops["move"], ops["nfo"]}
+    assert set(op_ids) == {ops["move"], ops["nfo"]}
 
 
 async def test_apply_item_without_pending_ops_raises_no_changes(
@@ -215,7 +215,7 @@ async def test_undo_item_selects_applied_subtree_ops(database: Database) -> None
         changeset, op_ids = await item_service.undo_item(db, ids["show"])
 
     assert changeset.id == ops["changeset"]
-    assert set(op_ids) == {ops["mkdir"], ops["move"], ops["nfo"]}
+    assert set(op_ids) == {ops["move"], ops["nfo"]}
     assert ops["other"] not in op_ids
 
 

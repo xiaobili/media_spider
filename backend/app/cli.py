@@ -360,14 +360,14 @@ async def _plan_command(
         if changeset.policy == "auto" and auto_ids:
             try:
                 async with database.session_factory() as db:
-                    await changeset_service.begin_apply(
+                    _, effective_ids = await changeset_service.begin_apply(
                         db, changeset_id=changeset_id, op_ids=auto_ids
                     )
             except AppError:
                 auto_apply = "skipped_busy"
             else:
                 manager = ApplyManager(database, settings)
-                manager.start_apply(changeset_id, auto_ids)
+                manager.start_apply(changeset_id, effective_ids)
                 while True:
                     async with database.session_factory() as db:
                         current = await db.get(ChangeSet, changeset_id)
@@ -445,17 +445,17 @@ async def _execute_changeset(
     try:
         async with database.session_factory() as db:
             if undo:
-                await changeset_service.begin_undo(
+                _, effective_ids = await changeset_service.begin_undo(
                     db, changeset_id=changeset_id, op_ids=op_ids
                 )
             else:
-                await changeset_service.begin_apply(
+                _, effective_ids = await changeset_service.begin_apply(
                     db, changeset_id=changeset_id, op_ids=op_ids
                 )
         if undo:
-            manager.start_undo(changeset_id, op_ids)
+            manager.start_undo(changeset_id, effective_ids)
         else:
-            manager.start_apply(changeset_id, op_ids)
+            manager.start_apply(changeset_id, effective_ids)
         while True:
             async with database.session_factory() as db:
                 changeset = await db.get(ChangeSet, changeset_id)

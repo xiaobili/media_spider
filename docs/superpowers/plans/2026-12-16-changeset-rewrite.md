@@ -313,9 +313,10 @@ def test_chain_moves_and_mkdir_order():
     ])
     order = [op for layer in graph.layers() for op in layer]
     assert order.index("mkdir") < order.index("w")
-    assert order.index("m1") < order.index("m2")
-    assert [op for layer in graph.layers(reverse=True) for op in layer].index("m2") < \
-           [op for layer in graph.layers(reverse=True) for op in layer].index("m1")
+    # 链式 m1: x→y, m2: y→z：必须先释放 y (m2) 再占用 y (m1)
+    assert order.index("m2") < order.index("m1")
+    reverse = [op for layer in graph.layers(reverse=True) for op in layer]
+    assert reverse.index("m1") < reverse.index("m2")
 
 def test_cycle_raises_dependency_error():
     with pytest.raises(DependencyError):
@@ -324,7 +325,7 @@ def test_cycle_raises_dependency_error():
 
 def test_selection_expands_dependency_closure():
     assert set(graph.expand_selection(["w"], action="apply")) >= {"mkdir", "w"}
-    assert set(graph.expand_selection(["m1"], action="undo")) >= {"m1", "m2"}
+    assert set(graph.expand_selection(["m2"], action="undo")) >= {"m1", "m2"}
 ```
 
 ```python
@@ -635,7 +636,7 @@ async def test_undo_move_uses_foreign_endpoint_context(...):
     # 目标在镜像端点上下文，反向移动解析到正确 adapter
 
 async def test_undo_chain_executes_reverse_order(...):
-    # m1 A→B, m2 B→C：撤销顺序 m2 先于 m1，最终 A 存在 C 不存在
+    # m1 A→B, m2 B→C 正向顺序 m2 先、m1 后：撤销顺序 m1 先于 m2，最终 A 存在 C 不存在
 
 async def test_child_undo_failure_blocks_parent_rmdir(...):
     # 子写入删除失败（stat 变化）→ rmdir 不执行并记录依赖错误
@@ -701,7 +702,7 @@ async def test_begin_apply_rejects_when_prerequisite_failed(...):
     assert exc.value.code == ErrorCode.CHANGESET_STATE_INVALID
 
 async def test_begin_undo_expands_dependent_chain(...):
-    # m1 A→B, m2 B→C 均已 apply，仅选 m1 → effective 包含 m2
+    # m1 A→B, m2 B→C（正向 m2 先 m1 后）均已 apply，仅选 m2 撤销 → effective 包含被依赖的 m1
 
 async def test_recover_running_undo_returns_to_applied(...):
     # 运行中 undo 操作恢复为 applied 且 error 含“撤销被中断”

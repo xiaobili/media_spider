@@ -33,3 +33,32 @@ async def test_backup_writes_file_and_row(
     loaded = await store.get(backup.id)
     assert loaded is not None
     assert loaded.original_path == "/Movies/x/movie.nfo"
+
+
+async def test_cleanup_orphans_removes_only_unknown_backup_files(
+    database: Database, tmp_path: Path
+) -> None:
+    backup_dir = tmp_path / "backups"
+    store = BackupStore(database, backup_dir)
+    kept = await store.create(
+        op_id=None, original_path="/Movies/x/movie.nfo", data=b"keep"
+    )
+    orphan = backup_dir / "bak_orphan.bin"
+    orphan.write_bytes(b"orphan")
+    unrelated = backup_dir / "notes.txt"
+    unrelated.write_bytes(b"not a backup")
+
+    removed = await store.cleanup_orphans()
+
+    assert removed == 1
+    assert await asyncio.to_thread(Path(kept.backup_path).exists)
+    assert not await asyncio.to_thread(orphan.exists)
+    assert await asyncio.to_thread(unrelated.exists)
+
+
+async def test_cleanup_orphans_handles_missing_directory(
+    database: Database, tmp_path: Path
+) -> None:
+    store = BackupStore(database, tmp_path / "does-not-exist")
+
+    assert await store.cleanup_orphans() == 0

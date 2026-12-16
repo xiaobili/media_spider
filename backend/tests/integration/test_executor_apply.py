@@ -1,8 +1,11 @@
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 
+import httpx
 import pytest
+import respx
 from app.adapters.local import LocalEndpoint
 from app.db.models import (
     Backup,
@@ -13,8 +16,18 @@ from app.db.models import (
     MediaFile,
     MediaItem,
     NamingTemplate,
+    TargetArtifact,
 )
 from app.db.session import Database
+from app.domain.changeset import (
+    DeleteInverse,
+    MoveInverse,
+    NoneInverse,
+    RestoreBackupInverse,
+    TargetLocation,
+    parse_inverse,
+)
+from app.domain.digests import canonical_text_digest
 from app.pipeline.executor import ChangesetExecutor, WriteCoordinator
 from app.services.backup_service import BackupStore
 from app.services.changeset_service import create_changeset, get_operations
@@ -156,6 +169,48 @@ async def plan(database: Database, library_id: str) -> str:
         return changeset.id
 
 
+async def library_context(
+    database: Database, library_id: str
+) -> tuple[dict[str, str], str]:
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        return (
+            {
+                "endpoint_id": library.endpoint_id,
+                "root_path": library.root_path,
+            },
+            library.endpoint_id,
+        )
+
+
+async def raw_changeset(
+    database: Database, library_id: str, operations: list[dict]
+) -> str:
+    async with database.session_factory() as db:
+        changeset = ChangeSet(
+            library_id=library_id, status="planned", policy="review_all", stats_json={}
+        )
+        db.add(changeset)
+        await db.flush()
+        for operation in operations:
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    item_id=operation.get("item_id"),
+                    kind=operation["kind"],
+                    role=operation.get("role"),
+                    source_path=operation.get("source_path"),
+                    target_path=operation["target_path"],
+                    payload_json=operation.get("payload", {}),
+                    status=operation.get("status", "pending"),
+                    error=operation.get("error"),
+                )
+            )
+        await db.commit()
+        return changeset.id
+
+
 async def test_apply_moves_file_and_updates_db(
     database: Database, tmp_path: Path
 ) -> None:
@@ -288,15 +343,37 @@ async def test_write_text_overwrite_creates_backup(
     executor = await make_executor(database, library_id, tmp_path / "backups")
     await executor.apply(changeset_id)
 
-    assert (media / "Movies" / "泥面人" / "movie.nfo").read_bytes() == b"<movie/>"
+    target = media / "Movies" / "泥面人" / "movie.nfo"
+    assert target.read_bytes() == b"<movie/>"
     async with database.session_factory() as db:
         backup_count = await db.scalar(select(func.count()).select_from(Backup))
         operations = await get_operations(db, changeset_id)
+        backup_rows = list(await db.scalars(select(Backup)))
+        library = await db.get(Library, library_id)
+        assert library is not None
+        artifact = await db.get(
+            TargetArtifact,
+            (library.endpoint_id, "/Movies", "/泥面人/movie.nfo"),
+        )
     assert backup_count == 1
     assert operations[0].inverse_json["kind"] == "restore_backup"
     assert operations[0].status == "applied"
     assert operations[0].payload_json["written_size"] == len(b"<movie/>")
     assert isinstance(operations[0].payload_json["written_mtime_ms"], int)
+    inverse = parse_inverse(operations[0].inverse_json)
+    assert isinstance(inverse, RestoreBackupInverse)
+    assert inverse.target.path == "/泥面人/movie.nfo"
+    assert inverse.target.root_path == "/Movies"
+    assert (
+        await asyncio.to_thread(Path(backup_rows[0].backup_path).read_bytes)
+        == b"old"
+    )
+    assert inverse.backup_sha256 == hashlib.sha256(b"old").hexdigest()
+    assert operations[0].content_sha256 == canonical_text_digest("<movie/>")
+    assert artifact is not None
+    assert artifact.content_sha256 == canonical_text_digest("<movie/>")
+    assert artifact.size == len(b"<movie/>")
+    assert artifact.mtime_ms == operations[0].payload_json["written_mtime_ms"]
 
 
 async def test_apply_fetches_capabilities_once_per_endpoint(
@@ -696,12 +773,599 @@ async def test_write_text_dateadded_only_change_is_skipped(
     executor = await make_executor(database, library_id, tmp_path / "backups")
     await executor.apply(changeset_id)
 
-    assert (media / "Movies" / "泥面人" / "movie.nfo").read_bytes() == existing.encode(
-        "utf-8"
-    )
+    assert (
+        media / "Movies" / "泥面人" / "movie.nfo"
+    ).read_bytes() == existing.encode("utf-8")
     async with database.session_factory() as db:
         backup_count = await db.scalar(select(func.count()).select_from(Backup))
         operations = await get_operations(db, changeset_id)
+        library = await db.get(Library, library_id)
+        assert library is not None
+        artifact = await db.get(
+            TargetArtifact,
+            (library.endpoint_id, "/Movies", "/泥面人/movie.nfo"),
+        )
     assert backup_count == 0
     assert operations[0].status == "applied"
     assert operations[0].inverse_json["kind"] == "none"
+    assert artifact is not None
+    assert artifact.content_sha256 == canonical_text_digest(desired)
+    assert artifact.last_op_id == operations[0].id
+    assert artifact.size == len(existing.encode("utf-8"))
+    assert artifact.mtime_ms == 1_700_000_000_000
+
+
+async def test_apply_records_artifact_with_content_digest_and_stat(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    (media / "Movies" / "Show" / "Season 01").mkdir(parents=True)
+    content = '<?xml version="1.0"?><movie><title>x</title></movie>'
+    target_path = "/Show/Season 01/x.nfo"
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": target_path,
+                "payload": {
+                    "target": context,
+                    "content": content,
+                    "content_sha256": canonical_text_digest(content),
+                },
+            }
+        ],
+    )
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+    op_id = operation.id
+
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        artifact = await db.get(
+            TargetArtifact, (endpoint_id, "/Movies", target_path)
+        )
+        stored_op = await db.get(ChangeOp, op_id)
+    assert artifact is not None
+    assert artifact.content_sha256 == canonical_text_digest(content)
+    assert artifact.last_op_id == op_id
+    assert artifact.last_changeset_id == changeset_id
+    assert artifact.source_url is None
+    assert artifact.size == len(content.encode("utf-8"))
+    assert artifact.mtime_ms is not None
+    assert stored_op is not None
+    assert stored_op.status == "applied"
+    assert stored_op.content_sha256 == canonical_text_digest(content)
+    inverse = parse_inverse(stored_op.inverse_json)
+    assert isinstance(inverse, DeleteInverse)
+    assert inverse.target == TargetLocation(
+        endpoint_id=endpoint_id,
+        root_path="/Movies",
+        path=target_path,
+    )
+    assert inverse.size == artifact.size
+    assert inverse.mtime_ms == artifact.mtime_ms
+
+
+async def test_write_text_new_file_records_delete_inverse_from_post_write_stat(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    (media / "Movies" / "泥面人").mkdir(parents=True)
+    content = "<movie/>"
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "write_text",
+                "role": "nfo",
+                "target_path": "/泥面人/new.nfo",
+                "payload": {
+                    "target": context,
+                    "content": content,
+                    "content_sha256": canonical_text_digest(content),
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    target = media / "Movies" / "泥面人" / "new.nfo"
+    stat = target.stat()
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+    inverse = parse_inverse(operation.inverse_json)
+    assert isinstance(inverse, DeleteInverse)
+    assert inverse.target == TargetLocation(
+        endpoint_id=endpoint_id, root_path="/Movies", path="/泥面人/new.nfo"
+    )
+    assert inverse.size == len(content.encode("utf-8"))
+    assert inverse.mtime_ms == stat.st_mtime_ns // 1_000_000
+    assert operation.content_sha256 == canonical_text_digest(content)
+
+
+async def test_upload_existing_same_size_different_content_is_overwritten(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    target = media / "Movies" / "A" / "poster.jpg"
+    write(target, b"BBBB")
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    source = tmp_path / "downloads" / "poster.jpg"
+    write(source, b"AAAA")
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/A/poster.jpg",
+                "payload": {
+                    "target": context,
+                    "local_path": str(source),
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    assert target.read_bytes() == b"AAAA"
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+        artifact = await db.get(
+            TargetArtifact, (endpoint_id, "/Movies", "/A/poster.jpg")
+        )
+        backups = list(await db.scalars(select(Backup)))
+    assert operation.status == "applied"
+    inverse = parse_inverse(operation.inverse_json)
+    assert isinstance(inverse, RestoreBackupInverse)
+    assert inverse.target == TargetLocation(
+        endpoint_id=endpoint_id, root_path="/Movies", path="/A/poster.jpg"
+    )
+    assert len(backups) == 1
+    backup_bytes = await asyncio.to_thread(
+        Path(backups[0].backup_path).read_bytes
+    )
+    assert backup_bytes == b"BBBB"
+    assert inverse.backup_sha256 == hashlib.sha256(backup_bytes).hexdigest()
+    assert operation.content_sha256 == hashlib.sha256(b"AAAA").hexdigest()
+    assert artifact is not None
+    assert artifact.content_sha256 == hashlib.sha256(b"AAAA").hexdigest()
+    assert artifact.source_url is None
+    assert artifact.size == 4
+    assert artifact.last_op_id == operation.id
+
+
+async def test_upload_download_failure_leaves_target_unchanged(
+    database: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media = tmp_path / "media"
+    target = media / "Movies" / "A" / "poster.jpg"
+    write(target, b"original")
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    poster_url = "https://image.tmdb.org/t/p/original/fails.jpg"
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/A/poster.jpg",
+                "payload": {"target": context, "source_url": poster_url},
+            }
+        ],
+    )
+    monkeypatch.setattr("app.pipeline.executor.IMAGE_DOWNLOAD_ATTEMPTS", 1)
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    with respx.mock:
+        respx.get(poster_url).mock(return_value=httpx.Response(500))
+        await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+        backup_count = await db.scalar(select(func.count()).select_from(Backup))
+        artifact = await db.get(
+            TargetArtifact, (endpoint_id, "/Movies", "/A/poster.jpg")
+        )
+    assert operation.status == "failed"
+    assert operation.error
+    assert target.read_bytes() == b"original"
+    assert backup_count == 0
+    assert artifact is None
+
+
+async def test_upload_oversized_target_fails_without_touching_target(
+    database: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media = tmp_path / "media"
+    target = media / "Movies" / "A" / "poster.jpg"
+    write(target, b"12345")
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    source = tmp_path / "downloads" / "poster.jpg"
+    write(source, b"AAAA")
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/A/poster.jpg",
+                "payload": {"target": context, "local_path": str(source)},
+            }
+        ],
+    )
+    monkeypatch.setattr("app.pipeline.executor.BACKUP_LIMIT_BYTES", 4)
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+        backup_count = await db.scalar(select(func.count()).select_from(Backup))
+        artifact = await db.get(
+            TargetArtifact, (endpoint_id, "/Movies", "/A/poster.jpg")
+        )
+    assert operation.status == "failed"
+    assert operation.error and "备份上限" in operation.error
+    assert target.read_bytes() == b"12345"
+    assert backup_count == 0
+    assert artifact is None
+
+
+class CountingReadLocalEndpoint(LocalEndpoint):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.read_bytes_calls: list[tuple[str, int]] = []
+        self.hash_file_calls: list[str] = []
+
+    async def read_bytes(self, path: str, limit: int) -> bytes:
+        self.read_bytes_calls.append((path, limit))
+        return await super().read_bytes(path, limit)
+
+    async def hash_file(self, path: str) -> str | None:
+        self.hash_file_calls.append(path)
+        return await super().hash_file(path)
+
+
+async def test_move_large_file_never_reads_content(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    content = b"x" * (2 * 1024 * 1024)
+    write(media / "Movies" / "泥面人" / "old.mkv", content)
+    library_id = await seed(database, media)
+    _, file_id = await add_movie(
+        database, library_id, name="泥面人", file_path="/泥面人/old.mkv"
+    )
+    async with database.session_factory() as db:
+        media_file = await db.get(MediaFile, file_id)
+        assert media_file is not None
+        media_file.size = len(content)
+        await db.commit()
+    changeset_id = await plan(database, library_id)
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        endpoint = await db.get(Endpoint, library.endpoint_id)
+        assert endpoint is not None
+    adapter = CountingReadLocalEndpoint(
+        endpoint.id, endpoint.base_url or "", endpoint.root_path
+    )
+    executor = ChangesetExecutor(
+        database,
+        library,
+        endpoint,
+        adapter,
+        BackupStore(database, tmp_path / "backups"),
+        WriteCoordinator(),
+    )
+    await executor.apply(changeset_id)
+
+    target = media / "Movies" / "泥面人 (2026)" / "泥面人 (2026).mkv"
+    assert target.read_bytes() == content
+    assert adapter.read_bytes_calls == []
+    assert adapter.hash_file_calls == []
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    move_op = next(op for op in operations if op.kind == "move")
+    inverse = parse_inverse(move_op.inverse_json)
+    assert isinstance(inverse, MoveInverse)
+    assert inverse.original_source.path == "/泥面人/old.mkv"
+    assert inverse.original_target.path == "/泥面人 (2026)/泥面人 (2026).mkv"
+    assert inverse.original_source.root_path == "/Movies"
+    assert inverse.original_target.root_path == "/Movies"
+
+
+async def test_apply_dependency_failure_marks_dependents_failed(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    media.mkdir()
+    library_id = await seed(database, media)
+    context, _ = await library_context(database, library_id)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "mkdir",
+                "target_path": "/A",
+                "payload": {"target": context},
+                "status": "failed",
+                "error": "目录创建失败",
+            },
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/A/movie.nfo",
+                "payload": {
+                    "target": context,
+                    "content": "<movie/>",
+                    "content_sha256": canonical_text_digest("<movie/>"),
+                },
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+        changeset = await db.get(ChangeSet, changeset_id)
+    by_kind = {op.kind: op for op in operations}
+    assert by_kind["write_text"].status == "failed"
+    assert "依赖操作未就绪" in (by_kind["write_text"].error or "")
+    assert by_kind["mkdir"].status == "failed"
+    assert not (media / "Movies" / "A" / "movie.nfo").exists()
+    assert changeset is not None and changeset.status == "failed"
+
+
+async def test_apply_move_moves_recorded_artifact_to_target(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id = await seed(database, media)
+    await add_movie(database, library_id, name="A", file_path="/A/old.mkv")
+    _, endpoint_id = await library_context(database, library_id)
+    library = await _library_row(database, library_id)
+    async with database.session_factory() as db:
+        db.add(
+            TargetArtifact(
+                endpoint_id=endpoint_id,
+                target_root=library.root_path,
+                path="/A/old.mkv",
+                content_sha256="artifact-sha",
+                source_url="https://example.test/source.jpg",
+                size=77,
+                mtime_ms=1_700_000_000_123,
+                last_op_id="op_previous",
+                last_changeset_id="cs_previous",
+            )
+        )
+        await db.commit()
+    changeset_id = await plan(database, library_id)
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    move_op = next(op for op in operations if op.kind == "move")
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        source_artifact = await db.get(
+            TargetArtifact, (endpoint_id, library.root_path, "/A/old.mkv")
+        )
+        target_artifact = await db.get(
+            TargetArtifact,
+            (endpoint_id, library.root_path, move_op.target_path),
+        )
+    assert source_artifact is None
+    assert target_artifact is not None
+    assert target_artifact.content_sha256 == "artifact-sha"
+    assert target_artifact.source_url == "https://example.test/source.jpg"
+    assert target_artifact.size == 77
+    assert target_artifact.mtime_ms == 1_700_000_000_123
+    assert target_artifact.last_op_id == "op_previous"
+    assert target_artifact.last_changeset_id == "cs_previous"
+
+
+async def _library_row(database: Database, library_id: str) -> Library:
+    async with database.session_factory() as db:
+        library = await db.get(Library, library_id)
+        assert library is not None
+        return library
+
+
+async def test_upload_identical_content_returns_none_inverse_and_records_artifact(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    target = media / "Movies" / "A" / "poster.jpg"
+    write(target, b"AAAA")
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    source = tmp_path / "downloads" / "poster.jpg"
+    write(source, b"AAAA")
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "upload",
+                "role": "poster",
+                "target_path": "/A/poster.jpg",
+                "payload": {"target": context, "local_path": str(source)},
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    assert target.read_bytes() == b"AAAA"
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+        artifact = await db.get(
+            TargetArtifact, (endpoint_id, "/Movies", "/A/poster.jpg")
+        )
+        backup_count = await db.scalar(select(func.count()).select_from(Backup))
+    assert operation.status == "applied"
+    inverse = parse_inverse(operation.inverse_json)
+    assert isinstance(inverse, NoneInverse)
+    assert backup_count == 0
+    assert artifact is not None
+    assert artifact.content_sha256 == hashlib.sha256(b"AAAA").hexdigest()
+    assert artifact.source_url is None
+    assert artifact.size == 4
+    assert artifact.mtime_ms == 1_700_000_000_000
+    assert artifact.last_op_id == operation.id
+
+
+async def test_skipped_mkdir_does_not_block_dependent_write(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    (media / "Movies" / "A").mkdir(parents=True)
+    library_id = await seed(database, media)
+    context, _ = await library_context(database, library_id)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "mkdir",
+                "target_path": "/A",
+                "payload": {"target": context},
+                "status": "skipped",
+            },
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/A/movie.nfo",
+                "payload": {
+                    "target": context,
+                    "content": "<movie/>",
+                    "content_sha256": canonical_text_digest("<movie/>"),
+                },
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    assert (media / "Movies" / "A" / "movie.nfo").read_text(
+        encoding="utf-8"
+    ) == "<movie/>"
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+        changeset = await db.get(ChangeSet, changeset_id)
+    by_kind = {op.kind: op for op in operations}
+    assert by_kind["mkdir"].status == "skipped"
+    assert by_kind["write_text"].status == "applied"
+    assert changeset is not None and changeset.status == "applied"
+
+
+async def test_disabled_skipped_mkdir_blocks_dependent_write(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    (media / "Movies" / "A").mkdir(parents=True)
+    library_id = await seed(database, media)
+    context, _ = await library_context(database, library_id)
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "mkdir",
+                "target_path": "/A",
+                "payload": {"target": context, "enabled": False},
+                "status": "skipped",
+            },
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/A/movie.nfo",
+                "payload": {
+                    "target": context,
+                    "content": "<movie/>",
+                    "content_sha256": canonical_text_digest("<movie/>"),
+                },
+            },
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    assert not (media / "Movies" / "A" / "movie.nfo").exists()
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+        changeset = await db.get(ChangeSet, changeset_id)
+    by_kind = {op.kind: op for op in operations}
+    assert by_kind["mkdir"].status == "skipped"
+    assert by_kind["write_text"].status == "failed"
+    assert "依赖操作未就绪" in (by_kind["write_text"].error or "")
+    assert changeset is not None and changeset.status == "failed"
+
+
+async def test_move_with_different_endpoint_contexts_fails_clearly(
+    database: Database, tmp_path: Path
+) -> None:
+    media = tmp_path / "media"
+    other = tmp_path / "other"
+    write(media / "Movies" / "A" / "old.mkv")
+    library_id = await seed(database, media)
+    context, endpoint_id = await library_context(database, library_id)
+    async with database.session_factory() as db:
+        endpoint = Endpoint(
+            name="other", kind="local", base_url=str(other), root_path="/"
+        )
+        db.add(endpoint)
+        await db.commit()
+        other_id = endpoint.id
+    changeset_id = await raw_changeset(
+        database,
+        library_id,
+        [
+            {
+                "kind": "move",
+                "source_path": "/A/old.mkv",
+                "target_path": "/A/new.mkv",
+                "payload": {
+                    "source": context,
+                    "target": {"endpoint_id": other_id, "root_path": "/Movies"},
+                },
+            }
+        ],
+    )
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+    await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        [operation] = await get_operations(db, changeset_id)
+    assert operation.status == "failed"
+    assert operation.error and "跨端点移动" in operation.error
+    assert (media / "Movies" / "A" / "old.mkv").exists()
+    assert not (other / "Movies" / "A" / "new.mkv").exists()
+    assert endpoint_id

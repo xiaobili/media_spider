@@ -711,7 +711,9 @@ class SettingsDTO(BaseModel):
 ChangeSetStatusLiteral = Literal[
     "planned", "applying", "partially_applied", "applied", "undone", "failed"
 ]
-ChangeOpStatusLiteral = Literal["pending", "running", "applied", "failed", "skipped"]
+ChangeOpStatusLiteral = Literal[
+    "pending", "running", "applied", "failed", "skipped", "undone"
+]
 ChangeOpKindLiteral = Literal["mkdir", "rename", "move", "upload", "write_text"]
 ChangeOpGateLiteral = Literal["auto", "review", "suspect"]
 

@@ -67,6 +67,7 @@ const headerTitle = computed(() => {
   if (changeset.value?.status === 'applied') return `已应用 · ${name}`
   if (changeset.value?.status === 'partially_applied') return `部分应用 · ${name}`
   if (changeset.value?.status === 'failed') return `应用失败 · ${name}`
+  if (changeset.value?.status === 'undone') return `已撤销 · ${name}`
   return `待审核 · ${name}`
 })
 
@@ -76,6 +77,7 @@ const statusHint = computed(() => {
     return '当前批次已应用，只能撤销；重新生成变更单可继续整理。'
   }
   if (status === 'applying') return '正在应用，请稍候…'
+  if (status === 'undone') return '当前批次已撤销，请重新生成变更单。'
   return '当前批次为 planned 状态，目标路径与勾选可编辑；应用后不可再改，只能撤销。'
 })
 
@@ -166,6 +168,7 @@ function toggleGroup(key: string): void {
 }
 
 function toggleOp(groupKey: string, op: ChangeOpDTO, selected: boolean): void {
+  if (op.status !== 'pending' && op.status !== 'applied') return
   const next = new Set(opSelection.value[groupKey] ?? [])
   if (selected) next.add(op.id)
   else next.delete(op.id)

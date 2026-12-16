@@ -432,13 +432,13 @@ async def apply_item_operations(
     db: AsyncSession = Depends(get_db_session),
 ) -> ChangeSetAckDTO:
     changeset, op_ids = await item_service.apply_item(db, item_id)
-    changeset = await changeset_service.begin_apply(
+    changeset, effective_ids = await changeset_service.begin_apply(
         db, changeset_id=changeset.id, op_ids=op_ids
     )
     manager = request.app.state.apply_manager
     if manager is None:
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
-    manager.start_apply(changeset.id, op_ids)
+    manager.start_apply(changeset.id, effective_ids)
     return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 
@@ -450,13 +450,13 @@ async def undo_item_operations(
     db: AsyncSession = Depends(get_db_session),
 ) -> ChangeSetAckDTO:
     changeset, op_ids = await item_service.undo_item(db, item_id)
-    changeset = await changeset_service.begin_undo(
+    changeset, effective_ids = await changeset_service.begin_undo(
         db, changeset_id=changeset.id, op_ids=op_ids
     )
     manager = request.app.state.apply_manager
     if manager is None:
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
-    manager.start_undo(changeset.id, op_ids)
+    manager.start_undo(changeset.id, effective_ids)
     return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 
@@ -471,13 +471,13 @@ async def rename_item(
     changeset, op_ids = await item_service.rename_item(
         db, item_id, payload.target_path
     )
-    changeset = await changeset_service.begin_apply(
+    changeset, effective_ids = await changeset_service.begin_apply(
         db, changeset_id=changeset.id, op_ids=op_ids
     )
     manager = request.app.state.apply_manager
     if manager is None:
         raise AppError(code=ErrorCode.INTERNAL_ERROR, message="执行器未启动")
-    manager.start_apply(changeset.id, op_ids)
+    manager.start_apply(changeset.id, effective_ids)
     return ChangeSetAckDTO(id=changeset.id, status="applying")
 
 

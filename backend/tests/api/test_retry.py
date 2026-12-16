@@ -285,6 +285,75 @@ def test_retry_partial_leaves_review_queue(
     assert next(op for op in final["operations"] if op["id"] == op_ids[1])["status"] == "pending"
 
 
+def test_retry_ignores_undone_operations(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    media_root: Path,
+    library: dict[str, str],
+) -> None:
+    changeset_id, op_ids = _insert_failed_changeset(
+        settings.db_path,
+        library["library_id"],
+        ops=[
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/retry-with-undone.nfo",
+                "payload": {"content": "<movie />", "reason": "retry", "gate": "review"},
+                "status": "failed",
+                "error": "boom",
+            },
+            {
+                "kind": "write_text",
+                "role": "movie_nfo",
+                "target_path": "/already-undone.nfo",
+                "payload": {
+                    "content": "<old />",
+                    "reason": "undone",
+                    "gate": "review",
+                    "enabled": True,
+                },
+                "status": "undone",
+                "error": None,
+            },
+        ],
+    )
+
+    response = client.post(
+        f"/api/changesets/{changeset_id}/retry", headers=auth_headers
+    )
+
+    assert response.status_code == 202, response.text
+    deadline = time.monotonic() + 10
+    status = "applying"
+    while time.monotonic() < deadline:
+        connection = sqlite3.connect(settings.db_path)
+        try:
+            row = connection.execute(
+                "SELECT status FROM change_sets WHERE id = ?", (changeset_id,)
+            ).fetchone()
+        finally:
+            connection.close()
+        status = row[0] if row else ""
+        if status != "applying":
+            break
+        time.sleep(0.02)
+    assert status == "partially_applied"
+
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        rows = connection.execute(
+            "SELECT id, status FROM change_ops WHERE changeset_id = ?",
+            (changeset_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+    statuses = dict(rows)
+    assert statuses[op_ids[0]] == "applied"
+    assert statuses[op_ids[1]] == "undone"
+
+
 def test_retry_requires_csrf(client: TestClient, settings: Any, library: dict[str, str]) -> None:
     changeset_id, _ = _insert_failed_changeset(
         settings.db_path,

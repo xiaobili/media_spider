@@ -44,6 +44,7 @@ const gateLabels: Record<string, string> = {
         class="checkbox checkbox-primary checkbox-sm mt-0.5"
         type="checkbox"
         :checked="selected"
+        :disabled="op.status === 'undone'"
         :aria-label="`选择操作 ${opLabel(op)}`"
         @change="emit('toggle', op, ($event.target as HTMLInputElement).checked)"
       />
@@ -68,7 +69,7 @@ const gateLabels: Record<string, string> = {
           <span class="break-all">{{ op.source_path ?? '—' }}</span>
           <span>→</span>
           <input
-            v-if="op.status !== 'applied'"
+            v-if="op.status !== 'applied' && op.status !== 'undone'"
             v-model="draft"
             class="min-w-[160px] flex-1 rounded-md border border-white/8 bg-[#0b0e13] px-1.5 py-1 font-mono text-[10.5px] outline-none focus:border-primary/55"
             :aria-label="`${opLabel(op)} 目标路径`"

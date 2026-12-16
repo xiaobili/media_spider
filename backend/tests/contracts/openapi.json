@@ -241,7 +241,8 @@
               "running",
               "applied",
               "failed",
-              "skipped"
+              "skipped",
+              "undone"
             ],
             "title": "Status",
             "type": "string"

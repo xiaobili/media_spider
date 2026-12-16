@@ -331,6 +331,121 @@ def test_rename_episode_moves_video_and_records_changeset(
     assert ("rename", "/Show/Season 01/New Name.mkv") in rows
 
 
+class _RecordingManager:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, list[str]]] = []
+
+    def start_apply(self, cs: str, op_ids: Any) -> None:
+        self.calls.append(("apply", cs, list(op_ids)))
+
+    def start_undo(self, cs: str, op_ids: Any) -> None:
+        self.calls.append(("undo", cs, list(op_ids)))
+
+    async def stop(self) -> None:
+        return None
+
+
+def test_apply_item_starts_with_closure_expanded_mkdir(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/movie.mkv",
+        title="电影",
+        status="planned",
+    )
+    now = "2026-12-10T00:00:00.000Z"
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, "
+            "created_at) VALUES ('cs_closure', ?, 'planned', 'review_all', '{}', ?)",
+            (library["library_id"], now),
+        )
+        connection.execute(
+            "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+            "source_path, target_path, payload_json, confidence, status, "
+            "created_at, updated_at) VALUES ('op_mkdir', 'cs_closure', NULL, "
+            "'mkdir', NULL, NULL, '/TV/Show', '{}', 90, 'pending', ?, ?)",
+            (now, now),
+        )
+        connection.execute(
+            "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+            "source_path, target_path, payload_json, confidence, status, "
+            "created_at, updated_at) VALUES ('op_move', 'cs_closure', ?, 'move', "
+            "'video', '/src.mkv', '/TV/Show/movie.mkv', '{}', 95, 'pending', ?, ?)",
+            (item_id, now, now),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    manager = _RecordingManager()
+    client.app.state.apply_manager = manager
+
+    response = client.post(f"/api/items/{item_id}/apply", headers=auth_headers)
+
+    assert response.status_code == 202, response.text
+    assert manager.calls == [
+        ("apply", "cs_closure", ["op_mkdir", "op_move"])
+    ]
+
+
+def test_undo_item_starts_with_closure_expanded_dependent_chain(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/movie.mkv",
+        title="电影",
+        status="applied",
+    )
+    now = "2026-12-10T00:00:00.000Z"
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, "
+            "created_at) VALUES ('cs_chain', ?, 'applied', 'review_all', '{}', ?)",
+            (library["library_id"], now),
+        )
+        # m1 x->y, m2 y->z: apply runs m2 before m1, undo must handle m1 before m2.
+        connection.execute(
+            "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+            "source_path, target_path, payload_json, confidence, status, "
+            "created_at, updated_at) VALUES ('op_m1', 'cs_chain', NULL, 'move', "
+            "'video', '/A/x.mkv', '/A/y.mkv', '{}', 90, 'applied', ?, ?)",
+            (now, now),
+        )
+        connection.execute(
+            "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, "
+            "source_path, target_path, payload_json, confidence, status, "
+            "created_at, updated_at) VALUES ('op_m2', 'cs_chain', ?, 'move', "
+            "'video', '/A/y.mkv', '/A/z.mkv', '{}', 90, 'applied', ?, ?)",
+            (item_id, now, now),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    manager = _RecordingManager()
+    client.app.state.apply_manager = manager
+
+    response = client.post(f"/api/items/{item_id}/undo", headers=auth_headers)
+
+    assert response.status_code == 202, response.text
+    assert manager.calls == [
+        ("undo", "cs_chain", ["op_m1", "op_m2"])
+    ]
+
+
 def test_rename_requires_csrf(
     client: TestClient,
     settings: Any,
