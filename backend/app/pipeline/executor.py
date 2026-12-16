@@ -49,6 +49,7 @@ from app.domain.changeset import (
 from app.domain.digests import canonical_text_digest, text_content_matches
 from app.domain.enums import ItemKind, OpKind, OpStatus
 from app.domain.target import TargetContext, TargetKey, normalize_target_context
+from app.domain.values import FileInfo
 from app.pipeline import strm as strm_gen
 from app.pipeline.execution.inverses import (
     build_delete_inverse,
@@ -64,10 +65,18 @@ from app.pipeline.execution.scheduler import (
     build_operation_graph,
     dependency_node,
 )
-from app.pipeline.execution.status import changeset_status_after_apply
+from app.pipeline.execution.status import (
+    changeset_status_after_apply,
+    changeset_status_after_undo,
+)
 from app.pipeline.parser import season_dir_index
 from app.services import playback_service
-from app.services.artifact_service import move_artifact, record_artifact
+from app.services.artifact_service import (
+    delete_artifact,
+    load_artifacts,
+    move_artifact,
+    record_artifact,
+)
 from app.services.backup_service import BackupStore
 from app.services.endpoint_service import build_adapter
 
@@ -120,6 +129,18 @@ class ApplyResult:
     payload_updates: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class UndoOutcome:
+    delete_key: TargetKey | None = None
+    move_from: TargetKey | None = None
+    move_to: TargetKey | None = None
+    restore_key: TargetKey | None = None
+    restored_sha256: str | None = None
+    source_url: str | None = None
+    restored_size: int | None = None
+    restored_mtime_ms: int | None = None
+
+
 def _dirname(path: str) -> str:
     parent, _, _ = path.rpartition("/")
     return parent or "/"
@@ -131,6 +152,36 @@ def _show_dir(path: str) -> str:
     if index is not None:
         return "/" + "/".join(dirs[:index]) if index > 0 else "/"
     return _dirname(path)
+
+
+def _delete_inverse_stat_matches(inverse: DeleteInverse, info: FileInfo) -> bool:
+    """Compare a target's current stat with the recorded post-write stat.
+
+    A missing mtime on either side is accepted; only mismatches between two
+    available values reject the delete.
+    """
+    if inverse.size is None or info.size != inverse.size:
+        return False
+    return not (
+        inverse.mtime_ms is not None
+        and info.mtime_ms is not None
+        and inverse.mtime_ms != info.mtime_ms
+    )
+
+
+def _restored_content_digest(kind: str, data: bytes) -> str:
+    """Content digest recorded after restoring backup bytes.
+
+    Text writes use the canonical text digest (matching preflight), while
+    uploads use the raw byte digest.
+    """
+    if kind == OpKind.WRITE_TEXT.value:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ExecutionError("备份内容不是有效 UTF-8 文本") from exc
+        return canonical_text_digest(text)
+    return hashlib.sha256(data).hexdigest()
 
 
 class ChangesetExecutor:
@@ -518,72 +569,160 @@ class ChangesetExecutor:
     async def undo(
         self, changeset_id: str, op_ids: Sequence[str] | None = None
     ) -> None:
-        operations = await self._load_operations(
-            changeset_id,
-            statuses=[OpStatus.APPLIED.value],
-            op_ids=op_ids,
-        )
-        if not operations:
+        all_operations = await self._load_changeset_operations(changeset_id)
+        selected_filter = set(op_ids) if op_ids else None
+        selected_ids = [
+            operation.id
+            for operation in all_operations
+            if operation.status == OpStatus.APPLIED.value
+            and (selected_filter is None or operation.id in selected_filter)
+        ]
+        if not selected_ids:
             return
-        capabilities = await self.adapter.capabilities(refresh=False)
-        self._capabilities[self.endpoint.id] = capabilities
-        endpoint_cap = max(1, int(capabilities.concurrency_limit))
-        library_cap = max(1, min(self.library.write_concurrency, endpoint_cap))
-        library_semaphore = self.coordinator.library_semaphore(
-            self.library.id, library_cap
-        )
-        endpoint_semaphore = self.coordinator.endpoint_semaphore(
-            self.endpoint.id, endpoint_cap
-        )
-        groups = self._group_operations(
-            [op for op in operations if op.kind != OpKind.MKDIR.value],
-            reverse=True,
-        )
         try:
-            await asyncio.gather(
-                *(
-                    self._run_undo_group(group, library_semaphore, endpoint_semaphore)
-                    for group in groups
-                )
+            capabilities = await self.adapter.capabilities(refresh=False)
+            self._capabilities[self.endpoint.id] = capabilities
+            endpoint_cap = max(1, int(capabilities.concurrency_limit))
+            library_cap = max(1, min(self.library.write_concurrency, endpoint_cap))
+            library_semaphore = self.coordinator.library_semaphore(
+                self.library.id, library_cap
             )
-            await self._run_mkdir_phase(
-                operations,
+            operations_by_id = {
+                operation.id: operation for operation in all_operations
+            }
+            default_context = self._default_context()
+            try:
+                nodes = [
+                    dependency_node(operation, index, default_context)
+                    for index, operation in enumerate(all_operations)
+                ]
+                graph = build_operation_graph(nodes)
+            except DependencyError as exc:
+                message = str(exc) or "操作依赖无法满足"
+                for op_id in selected_ids:
+                    await self._mark_undo_failed(op_id, message)
+                await self._finalize_undo(changeset_id)
+                return
+            await self._run_undo_layers(
+                graph,
+                set(selected_ids),
+                operations_by_id,
                 library_semaphore,
-                endpoint_semaphore,
-                undo=True,
             )
             await self._finalize_undo(changeset_id)
         finally:
             await self._close_clients()
 
-    async def _run_undo_group(
+    async def _run_undo_layers(
         self,
-        operations: Sequence[ChangeOp],
+        graph: OperationGraph,
+        selected_ids: set[str],
+        operations_by_id: dict[str, ChangeOp],
         library_semaphore: asyncio.Semaphore,
-        endpoint_semaphore: asyncio.Semaphore,
     ) -> None:
-        async with library_semaphore:
-            for operation in operations:
-                async with endpoint_semaphore:
-                    await self._undo_one(operation.id)
+        failed_ids: set[str] = set()
+        for layer in graph.layers(reverse=True):
+            runnable: list[str] = []
+            for op_id in layer:
+                if op_id not in selected_ids:
+                    continue
+                blocked = [
+                    dependent
+                    for dependent in graph.dependents(op_id)
+                    if dependent in failed_ids
+                ]
+                if blocked:
+                    await self._mark_undo_failed(
+                        op_id,
+                        self._undo_dependency_error(blocked, operations_by_id),
+                    )
+                    failed_ids.add(op_id)
+                    continue
+                runnable.append(op_id)
+            if not runnable:
+                continue
+            results = await asyncio.gather(
+                *(
+                    self._run_undo_node(
+                        operations_by_id[op_id], library_semaphore
+                    )
+                    for op_id in runnable
+                )
+            )
+            for op_id, succeeded in zip(runnable, results, strict=True):
+                if not succeeded:
+                    failed_ids.add(op_id)
 
-    async def _undo_one(self, operation_id: str) -> None:
-        operation = await self._get_operation(operation_id)
-        if operation is None or operation.status != OpStatus.APPLIED.value:
-            return
-        payload = dict(operation.payload_json or {})
-        payload["action"] = "undo"
-        operation.status = OpStatus.RUNNING.value
-        operation.payload_json = payload
-        await self._commit_operation(operation)
+    @staticmethod
+    def _undo_dependency_error(
+        blocked: Iterable[str], operations_by_id: dict[str, ChangeOp]
+    ) -> str:
+        details: list[str] = []
+        for dependent in sorted(blocked):
+            operation = operations_by_id.get(dependent)
+            path = None
+            if operation is not None:
+                path = operation.target_path or operation.source_path
+            details.append(f"{dependent} ({path})" if path else dependent)
+        return f"依赖操作撤销失败: {', '.join(details)}"
+
+    async def _run_undo_node(
+        self, operation: ChangeOp, library_semaphore: asyncio.Semaphore
+    ) -> bool:
         try:
-            await self._execute_inverse(operation)
+            endpoint_ids = self._operation_endpoint_ids(operation)
+        except Exception:
+            endpoint_ids = [self.endpoint.id]
+        semaphores = [
+            await self._semaphore_for_endpoint(endpoint_id)
+            for endpoint_id in endpoint_ids
+        ]
+        async with library_semaphore, AsyncExitStack() as stack:
+            for semaphore in semaphores:
+                await stack.enter_async_context(semaphore)
+            return await self._undo_one(operation.id)
+
+    async def _claim_undo(self, operation_id: str) -> ChangeOp | None:
+        async def store() -> ChangeOp | None:
+            async with self.database.session_factory() as db:
+                operation = await db.get(ChangeOp, operation_id)
+                if operation is None or operation.status != OpStatus.APPLIED.value:
+                    return None
+                payload = dict(operation.payload_json or {})
+                payload["action"] = "undo"
+                result = await db.execute(
+                    update(ChangeOp)
+                    .where(
+                        ChangeOp.id == operation_id,
+                        ChangeOp.status == OpStatus.APPLIED.value,
+                    )
+                    .values(
+                        status=OpStatus.RUNNING.value,
+                        error=None,
+                        payload_json=payload,
+                    )
+                )
+                if getattr(result, "rowcount", 0) != 1:
+                    await db.rollback()
+                    return None
+                await db.commit()
+                return operation
+
+        return await retry_on_sqlite_busy(store)
+
+    async def _undo_one(self, operation_id: str) -> bool:
+        operation = await self._claim_undo(operation_id)
+        if operation is None:
+            return False
+        try:
+            outcome = await self._execute_inverse(operation)
         except Exception as exc:
             await self._mark_undo_failed(
                 operation_id, str(exc) or exc.__class__.__name__
             )
-            return
-        await self._mark_undone(operation_id)
+            return False
+        await self._mark_undone(operation_id, outcome)
+        return True
 
     @staticmethod
     def _location_context(location: TargetLocation) -> dict[str, str]:
@@ -592,90 +731,176 @@ class ChangesetExecutor:
             "root_path": location.root_path,
         }
 
-    async def _execute_inverse(self, operation: ChangeOp) -> None:
+    @staticmethod
+    def _location_key(location: TargetLocation) -> TargetKey:
+        try:
+            return TargetKey(
+                location.endpoint_id, location.root_path, location.path
+            )
+        except InvalidPathError as exc:
+            raise ExecutionError("撤销记录无效") from exc
+
+    async def _execute_inverse(self, operation: ChangeOp) -> UndoOutcome:
         try:
             inverse = parse_inverse(operation.inverse_json)
         except InvalidInverseError as exc:
             raise ExecutionError("撤销记录无效") from exc
         if isinstance(inverse, NoneInverse):
-            return
+            return UndoOutcome()
         if isinstance(inverse, MoveInverse):
-            adapter, applied_target, applied_context = await self._resolve_location(
+            return await self._undo_move(inverse)
+        if isinstance(inverse, DeleteInverse):
+            return await self._undo_delete(operation, inverse)
+        if isinstance(inverse, RestoreBackupInverse):
+            return await self._undo_restore(operation, inverse)
+        if isinstance(inverse, RmdirInverse):
+            return await self._undo_rmdir(inverse)
+        raise ExecutionError("不支持的反向操作")
+
+    async def _undo_move(self, inverse: MoveInverse) -> UndoOutcome:
+        source_adapter, original_source, source_context = (
+            await self._resolve_location(
+                self._location_context(inverse.original_source),
+                inverse.original_source.path,
+            )
+        )
+        target_adapter, applied_target, target_context = (
+            await self._resolve_location(
                 self._location_context(inverse.original_target),
                 inverse.original_target.path,
             )
-            source_adapter, original_source, source_context = (
-                await self._resolve_location(
-                    self._location_context(inverse.original_source),
-                    inverse.original_source.path,
-                )
-            )
+        )
+        source_info = await source_adapter.stat(original_source)
+        target_info = await target_adapter.stat(applied_target)
+        if source_info is not None and target_info is not None:
+            raise ExecutionError("撤销目标已存在")
+        if source_info is None and target_info is None:
+            raise ExecutionError("待撤销的目标文件不存在")
+        if source_info is None and target_info is not None:
             if (
-                applied_context.endpoint_id != source_context.endpoint_id
-                or adapter is not source_adapter
+                source_context.endpoint_id != target_context.endpoint_id
+                or source_adapter is not target_adapter
             ):
                 raise ExecutionError("跨端点移动无法撤销")
-            source_info = await adapter.stat(applied_target)
-            target_info = await adapter.stat(original_source)
-            if source_info is None and target_info is not None:
-                return
-            if source_info is None:
-                raise ExecutionError("待撤销的目标文件不存在")
-            if target_info is not None:
-                raise ExecutionError("撤销目标已存在")
-            await adapter.move(applied_target, original_source)
-            return
-        if isinstance(inverse, RmdirInverse):
-            adapter, adapter_path, _ = await self._resolve_location(
-                self._location_context(inverse.directory),
-                inverse.directory.path,
-            )
-            info = await adapter.stat(adapter_path)
-            if info is None:
-                return
-            await adapter.rmdir(adapter_path)
-            return
-        if isinstance(inverse, DeleteInverse):
-            adapter, adapter_path, _ = await self._resolve_location(
-                self._location_context(inverse.target), inverse.target.path
-            )
-            info = await adapter.stat(adapter_path)
-            if info is None:
-                return
-            await adapter.delete(adapter_path)
-            return
-        if isinstance(inverse, RestoreBackupInverse):
-            backup = await self.backup_store.get(inverse.backup_id)
-            if backup is None:
-                raise ExecutionError("备份不存在")
-            backup_path = Path(backup.backup_path)
-            try:
-                backup_bytes = await asyncio.to_thread(backup_path.read_bytes)
-            except OSError as exc:
-                raise ExecutionError("备份不存在") from exc
-            backup_hash = hashlib.sha256(backup_bytes).hexdigest()
-            if backup_hash != inverse.backup_sha256:
-                raise ExecutionError("备份文件已损坏")
-            adapter, adapter_path, _ = await self._resolve_location(
-                self._location_context(inverse.target), inverse.target.path
-            )
-            await adapter.upload(backup_path, adapter_path, overwrite=True)
-            return
-        raise ExecutionError("不支持的反向操作")
+            await source_adapter.move(applied_target, original_source)
+        return UndoOutcome(
+            move_from=self._location_key(inverse.original_target),
+            move_to=self._location_key(inverse.original_source),
+        )
 
-    async def _mark_undone(self, operation_id: str) -> None:
+    async def _undo_delete(
+        self, operation: ChangeOp, inverse: DeleteInverse
+    ) -> UndoOutcome:
+        adapter, adapter_path, _ = await self._resolve_location(
+            self._location_context(inverse.target), inverse.target.path
+        )
+        key = self._location_key(inverse.target)
+        info = await adapter.stat(adapter_path)
+        if info is not None:
+            async with self.database.session_factory() as db:
+                artifacts = await load_artifacts(db, [key])
+            artifact = artifacts.get(key)
+            if artifact is None or artifact.last_op_id != operation.id:
+                raise ExecutionError("文件已变化或已被其他操作覆盖")
+            if not _delete_inverse_stat_matches(inverse, info):
+                raise ExecutionError("文件已变化或已被其他操作覆盖")
+            await adapter.delete(adapter_path)
+        return UndoOutcome(delete_key=key)
+
+    async def _undo_rmdir(self, inverse: RmdirInverse) -> UndoOutcome:
+        adapter, adapter_path, _ = await self._resolve_location(
+            self._location_context(inverse.directory),
+            inverse.directory.path,
+        )
+        info = await adapter.stat(adapter_path)
+        if info is None:
+            return UndoOutcome()
+        await adapter.rmdir(adapter_path)
+        return UndoOutcome()
+
+    @staticmethod
+    def _read_backup_bytes(backup_path: Path) -> bytes:
+        with backup_path.open("rb") as handle:
+            return handle.read(BACKUP_LIMIT_BYTES + 1)
+
+    async def _undo_restore(
+        self, operation: ChangeOp, inverse: RestoreBackupInverse
+    ) -> UndoOutcome:
+        backup = await self.backup_store.get(inverse.backup_id)
+        if backup is None:
+            raise ExecutionError("备份不存在")
+        backup_path = Path(backup.backup_path)
+        try:
+            backup_stat = await asyncio.to_thread(backup_path.stat)
+        except OSError as exc:
+            raise ExecutionError("备份不存在") from exc
+        if backup_stat.st_size > BACKUP_LIMIT_BYTES:
+            raise ExecutionError("备份文件超过读取上限")
+        try:
+            backup_bytes = await asyncio.to_thread(
+                self._read_backup_bytes, backup_path
+            )
+        except OSError as exc:
+            raise ExecutionError("备份不存在") from exc
+        if len(backup_bytes) > BACKUP_LIMIT_BYTES:
+            raise ExecutionError("备份文件超过读取上限")
+        if hashlib.sha256(backup_bytes).hexdigest() != inverse.backup_sha256:
+            raise ExecutionError("备份文件已损坏")
+        restored_sha256 = _restored_content_digest(operation.kind, backup_bytes)
+        source_url: str | None = None
+        if operation.kind == OpKind.UPLOAD.value:
+            raw_url = (operation.payload_json or {}).get("source_url")
+            source_url = raw_url if isinstance(raw_url, str) and raw_url else None
+        adapter, adapter_path, _ = await self._resolve_location(
+            self._location_context(inverse.target), inverse.target.path
+        )
+        await adapter.upload(backup_path, adapter_path, overwrite=True)
+        written = await adapter.stat(adapter_path)
+        return UndoOutcome(
+            restore_key=self._location_key(inverse.target),
+            restored_sha256=restored_sha256,
+            source_url=source_url,
+            restored_size=written.size if written is not None else None,
+            restored_mtime_ms=(
+                written.mtime_ms if written is not None else None
+            ),
+        )
+
+    async def _mark_undone(
+        self, operation_id: str, outcome: UndoOutcome
+    ) -> None:
         async def store() -> None:
             async with self.database.session_factory() as db:
                 operation = await db.get(ChangeOp, operation_id)
                 if operation is None:
                     return
-                operation.status = OpStatus.PENDING.value
+                operation.status = OpStatus.UNDONE.value
                 operation.inverse_json = None
                 operation.applied_at = None
                 operation.error = None
                 payload = dict(operation.payload_json or {})
                 payload.pop("action", None)
                 operation.payload_json = payload
+                if outcome.delete_key is not None:
+                    await delete_artifact(db, outcome.delete_key)
+                if outcome.move_from is not None and outcome.move_to is not None:
+                    await move_artifact(
+                        db, outcome.move_from, outcome.move_to
+                    )
+                if (
+                    outcome.restore_key is not None
+                    and outcome.restored_sha256 is not None
+                ):
+                    await record_artifact(
+                        db,
+                        key=outcome.restore_key,
+                        content_sha256=outcome.restored_sha256,
+                        source_url=outcome.source_url,
+                        size=outcome.restored_size,
+                        mtime_ms=outcome.restored_mtime_ms,
+                        op_id=operation.id,
+                        changeset_id=operation.changeset_id,
+                    )
                 await self._update_db_paths(db, operation, forward=False)
                 await db.commit()
 
@@ -707,16 +932,7 @@ class ChangesetExecutor:
                         select(ChangeOp).where(ChangeOp.changeset_id == changeset_id)
                     )
                 )
-                applied = [
-                    op for op in operations if op.status == OpStatus.APPLIED.value
-                ]
-                has_failed = any(
-                    op.status == OpStatus.FAILED.value for op in operations
-                )
-                if not applied and not has_failed:
-                    changeset.status = "undone"
-                else:
-                    changeset.status = "partially_applied"
+                changeset.status = changeset_status_after_undo(operations)
                 stats = dict(changeset.stats_json or {})
                 stats["selected"] = sum(
                     1 for op in operations if op.status == OpStatus.PENDING.value
@@ -726,50 +942,6 @@ class ChangesetExecutor:
                 await db.commit()
 
         await retry_on_sqlite_busy(store)
-
-    async def _run_mkdir_phase(
-        self,
-        operations: Sequence[ChangeOp],
-        library_semaphore: asyncio.Semaphore,
-        endpoint_semaphore: asyncio.Semaphore,
-        *,
-        undo: bool = False,
-    ) -> None:
-        """Create parents before writes; remove children before parents on undo.
-
-        Operations are grouped by path depth: every layer completes before the
-        next one starts, so parents exist before children, while siblings in
-        the same layer run concurrently under the write semaphores.
-        """
-        mkdir_ops = [op for op in operations if op.kind == OpKind.MKDIR.value]
-        by_depth: dict[int, list[ChangeOp]] = {}
-        for operation in mkdir_ops:
-            depth = (operation.target_path or "").count("/")
-            by_depth.setdefault(depth, []).append(operation)
-        for depth in sorted(by_depth, reverse=undo):
-            await asyncio.gather(
-                *(
-                    self._run_undo_group(
-                        [operation], library_semaphore, endpoint_semaphore
-                    )
-                    if undo
-                    else self._run_group(
-                        [operation], library_semaphore, endpoint_semaphore
-                    )
-                    for operation in by_depth[depth]
-                )
-            )
-
-    async def _run_group(
-        self,
-        operations: Sequence[ChangeOp],
-        library_semaphore: asyncio.Semaphore,
-        endpoint_semaphore: asyncio.Semaphore,
-    ) -> None:
-        async with library_semaphore:
-            for operation in operations:
-                async with endpoint_semaphore:
-                    await self._apply_one(operation.id)
 
     async def _direct_strm_content(self, payload: dict[str, Any]) -> str:
         """Resolve the provider URL for a ``direct`` STRM op at apply time."""
@@ -1260,31 +1432,6 @@ class ChangesetExecutor:
                 await db.commit()
 
         await retry_on_sqlite_busy(store)
-
-    async def _get_operation(self, operation_id: str) -> ChangeOp | None:
-        async with self.database.session_factory() as db:
-            return await db.get(ChangeOp, operation_id)
-
-    async def _commit_operation(self, operation: ChangeOp) -> None:
-        async with self.database.session_factory() as db:
-            await db.merge(operation)
-            await db.commit()
-
-    async def _load_operations(
-        self,
-        changeset_id: str,
-        *,
-        statuses: Iterable[str],
-        op_ids: Sequence[str] | None,
-    ) -> list[ChangeOp]:
-        async with self.database.session_factory() as db:
-            statement = select(ChangeOp).where(
-                ChangeOp.changeset_id == changeset_id,
-                ChangeOp.status.in_(list(statuses)),
-            )
-            if op_ids:
-                statement = statement.where(ChangeOp.id.in_(list(op_ids)))
-            return list(await db.scalars(statement))
 
     async def _load_changeset_operations(
         self, changeset_id: str

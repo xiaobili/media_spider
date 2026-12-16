@@ -471,7 +471,7 @@ async def test_undo_deletes_files_on_mirror_endpoint(
         changeset = await db.get(ChangeSet, changeset_id)
         operations = await get_operations(db, changeset_id)
     assert changeset is not None and changeset.status == "undone"
-    assert all(op.status == "pending" for op in operations)
+    assert all(op.status == "undone" for op in operations)
 
 
 async def test_undo_restores_backup_on_mirror_endpoint(

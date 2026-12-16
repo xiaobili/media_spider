@@ -135,7 +135,7 @@ async def test_m2_acceptance(database: Database, tmp_path: Path) -> None:
         restored = await db.get(ChangeSet, changeset_id)
         restored_ops = await changeset_service.get_operations(db, changeset_id)
     assert restored is not None and restored.status == "undone"
-    assert all(op.status == "pending" for op in restored_ops)
+    assert all(op.status == "undone" for op in restored_ops)
     assert all(op.applied_at is None and op.inverse_json is None for op in restored_ops)
 
     # Partial failure: one source disappears between plan and apply.

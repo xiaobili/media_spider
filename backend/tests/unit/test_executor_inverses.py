@@ -1,3 +1,6 @@
+import hashlib
+
+import pytest
 from app.domain.changeset import (
     DeleteInverse,
     MoveInverse,
@@ -8,6 +11,7 @@ from app.domain.changeset import (
     inverse_to_dict,
     parse_inverse,
 )
+from app.domain.digests import canonical_text_digest
 from app.domain.target import TargetContext
 from app.domain.values import FileInfo
 from app.pipeline.execution.inverses import (
@@ -17,6 +21,11 @@ from app.pipeline.execution.inverses import (
     build_restore_backup_inverse,
     build_rmdir_inverse,
     target_location,
+)
+from app.pipeline.executor import (
+    ExecutionError,
+    _delete_inverse_stat_matches,
+    _restored_content_digest,
 )
 
 LOCATION = TargetLocation(
@@ -70,3 +79,29 @@ def test_build_inverse_helpers_roundtrip_through_parse_inverse() -> None:
     assert isinstance(cases[3], NoneInverse)
     for inverse in cases:
         assert parse_inverse(inverse_to_dict(inverse)) == inverse
+
+
+def test_delete_inverse_stat_matches_handles_optional_mtime() -> None:
+    inverse = DeleteInverse(target=LOCATION, size=10, mtime_ms=123)
+    assert _delete_inverse_stat_matches(inverse, FileInfo("/x", 10, 123))
+    assert not _delete_inverse_stat_matches(inverse, FileInfo("/x", 11, 123))
+    assert not _delete_inverse_stat_matches(inverse, FileInfo("/x", 10, 124))
+    assert _delete_inverse_stat_matches(inverse, FileInfo("/x", 10, None))
+
+    no_mtime = DeleteInverse(target=LOCATION, size=10, mtime_ms=None)
+    assert _delete_inverse_stat_matches(no_mtime, FileInfo("/x", 10, 999))
+
+    no_size = DeleteInverse(target=LOCATION, size=None, mtime_ms=None)
+    assert not _delete_inverse_stat_matches(no_size, FileInfo("/x", 0, None))
+
+
+def test_restored_content_digest_uses_kind_specific_hash() -> None:
+    text = "<movie><title>x</title><dateadded>2026-01-01</dateadded></movie>"
+    assert _restored_content_digest("write_text", text.encode("utf-8")) == (
+        canonical_text_digest(text)
+    )
+    assert _restored_content_digest("upload", b"abc") == hashlib.sha256(
+        b"abc"
+    ).hexdigest()
+    with pytest.raises(ExecutionError):
+        _restored_content_digest("write_text", b"\xff\xfe")
