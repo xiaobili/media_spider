@@ -27,6 +27,7 @@ import PosterGrid from '@/components/PosterGrid.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
 import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { useDebounce } from '@/composables/useDebounce'
+import { invalidateAfterCacheClear } from '@/lib/cacheInvalidation'
 import { itemTitle } from '@/lib/item'
 import {
   filterItems,
@@ -202,8 +203,9 @@ function clearLibraryCache(): void {
             `/api/libraries/${libraryId.value}/cache`,
             { method: 'DELETE' },
           )
-          await invalidateAll()
-          await queryClient.invalidateQueries({ queryKey: ['home-items'] })
+          await invalidateAfterCacheClear(queryClient, {
+            libraryId: libraryId.value,
+          })
           clearSelection()
           ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
         } catch (error) {
@@ -227,8 +229,10 @@ function clearItemCache(item: ItemSummaryDTO): void {
             `/api/items/${item.id}/cache`,
             { method: 'DELETE' },
           )
-          await invalidateAll()
-          await queryClient.invalidateQueries({ queryKey: ['home-items'] })
+          await invalidateAfterCacheClear(queryClient, {
+            libraryId: item.library_id,
+            deletedItemId: item.id,
+          })
           ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
         } catch (error) {
           ui.pushToast(error instanceof Error ? error.message : '删除数据库缓存失败', 'danger')

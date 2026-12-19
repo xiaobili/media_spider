@@ -873,12 +873,184 @@ def test_clear_item_cache_rejects_active_run_and_applying_changeset(
 def test_clear_item_cache_requires_csrf_and_reports_missing(
     client: TestClient,
     auth_headers: dict[str, str],
+    settings: Any,
     library: dict[str, str],
 ) -> None:
-    no_csrf = client.delete("/api/items/item_missing/cache")
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/protected.mkv",
+        title="电影",
+        status="matched",
+    )
+    _insert_file(settings.db_path, item_id, "/Movies/protected.mkv")
+    _insert_candidate(settings.db_path, item_id)
+
+    no_csrf = client.delete(f"/api/items/{item_id}/cache")
     assert no_csrf.status_code == 403
     assert no_csrf.json()["code"] == "CSRF_INVALID"
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM media_items")[0][0] == 1
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM media_files")[0][0] == 1
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM candidates")[0][0] == 1
 
     missing = client.delete("/api/items/item_missing/cache", headers=auth_headers)
     assert missing.status_code == 404
     assert missing.json()["code"] == "NOT_FOUND"
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM media_items")[0][0] == 1
+
+
+def test_clear_cache_requires_session(settings: Any) -> None:
+    from app.main import create_app
+
+    app = create_app(settings)
+    with TestClient(app) as anonymous:
+        item_response = anonymous.delete("/api/items/item_x/cache")
+        library_response = anonymous.delete("/api/libraries/lib_x/cache")
+
+    assert item_response.status_code == 401
+    assert library_response.status_code == 401
+
+
+def test_clear_movie_cache_matches_override_by_video_size_bucket(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    movie = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/电影 (2024).mkv",
+        title="电影",
+        year=2024,
+        status="matched",
+    )
+    _insert_file(settings.db_path, movie, "/Movies/电影 (2024).mkv")
+    size = 150 * 1024 * 1024
+    _execute(
+        settings.db_path,
+        "UPDATE media_files SET size = ? WHERE item_id = ?",
+        (size, movie),
+    )
+    matching = override_fingerprint(
+        library["library_id"], MediaType.MOVIE, "电影", 2024, size
+    )
+    other_bucket = override_fingerprint(
+        library["library_id"], MediaType.MOVIE, "电影", 2024, 250 * 1024 * 1024
+    )
+    _insert_override(settings.db_path, library["library_id"], matching, "ovr_match")
+    _insert_override(
+        settings.db_path, library["library_id"], other_bucket, "ovr_other"
+    )
+
+    response = client.delete(f"/api/items/{movie}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 1, "deleted_overrides": 1}
+    assert _execute(settings.db_path, "SELECT id FROM overrides") == [("ovr_other",)]
+
+
+def test_clear_anime_cache_ignores_video_size_in_override_fingerprint(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    created = client.post(
+        "/api/libraries",
+        json={
+            "name": "动漫库",
+            "endpoint_id": library["endpoint_id"],
+            "root_path": "/Anime",
+            "media_type": "anime",
+        },
+        headers=auth_headers,
+    )
+    assert created.status_code == 201, created.text
+    anime_library = str(created.json()["id"])
+    show = _insert_item(
+        settings.db_path,
+        anime_library,
+        kind="tv",
+        path="/Anime/Show",
+        title="番剧",
+        year=2025,
+        status="matched",
+    )
+    _insert_file(settings.db_path, show, "/Anime/Show/e01.mkv")
+    _execute(
+        settings.db_path,
+        "UPDATE media_files SET size = ? WHERE item_id = ?",
+        (150 * 1024 * 1024, show),
+    )
+    fingerprint = override_fingerprint(
+        anime_library, MediaType.ANIME, "番剧", 2025, None
+    )
+    _insert_override(settings.db_path, anime_library, fingerprint, "ovr_anime")
+
+    response = client.delete(f"/api/items/{show}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 1, "deleted_overrides": 1}
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM overrides")[0][0] == 0
+
+
+def test_clear_item_cache_matches_override_by_metadata_titles(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Blossoms",
+        title=None,
+        year=2023,
+        metadata={"original_title": "Blossoms", "aliases": ["繁花别名"]},
+        status="matched",
+    )
+    original_fp = override_fingerprint(
+        library["library_id"], MediaType.TV, "Blossoms", 2023, None
+    )
+    alias_fp = override_fingerprint(
+        library["library_id"], MediaType.TV, "繁花别名", 2023, None
+    )
+    _insert_override(settings.db_path, library["library_id"], original_fp, "ovr_orig")
+    _insert_override(settings.db_path, library["library_id"], alias_fp, "ovr_alias")
+
+    response = client.delete(f"/api/items/{show}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 1, "deleted_overrides": 2}
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM overrides")[0][0] == 0
+
+
+def test_clear_item_cache_matches_override_by_path_basename(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/PathShow",
+        title=None,
+        year=2024,
+        status="matched",
+    )
+    fingerprint = override_fingerprint(
+        library["library_id"], MediaType.TV, "PathShow", 2024, None
+    )
+    _insert_override(settings.db_path, library["library_id"], fingerprint, "ovr_path")
+
+    response = client.delete(f"/api/items/{show}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 1, "deleted_overrides": 1}
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM overrides")[0][0] == 0

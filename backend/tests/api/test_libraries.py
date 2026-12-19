@@ -286,6 +286,13 @@ def test_clear_library_cache_rejects_busy_and_validates_request(
     no_csrf = client.delete(f"/api/libraries/{library['library_id']}/cache")
     assert no_csrf.status_code == 403
     assert no_csrf.json()["code"] == "CSRF_INVALID"
+    guard = sqlite3.connect(settings.db_path)
+    try:
+        assert guard.execute(
+            "SELECT COUNT(*) FROM media_items WHERE id = ?", (item_id,)
+        ).fetchone() == (1,)
+    finally:
+        guard.close()
 
     missing = client.delete("/api/libraries/lib_missing/cache", headers=auth_headers)
     assert missing.status_code == 404

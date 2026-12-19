@@ -31,6 +31,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { useProviderSearch } from '@/composables/useProviderSearch'
 import { artColors } from '@/lib/art'
+import { invalidateAfterCacheClear } from '@/lib/cacheInvalidation'
 import { waitForChangeset } from '@/lib/changesetPoll'
 import {
   confidenceClass,
@@ -259,8 +260,10 @@ function clearItemCache(): void {
             `/api/items/${current.id}/cache`,
             { method: 'DELETE' },
           )
-          await invalidateItem()
-          await queryClient.invalidateQueries({ queryKey: ['home-items'] })
+          await invalidateAfterCacheClear(queryClient, {
+            libraryId: current.library_id,
+            deletedItemId: current.id,
+          })
           ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
           await router.push({
             name: 'library',

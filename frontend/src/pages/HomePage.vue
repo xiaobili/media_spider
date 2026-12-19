@@ -16,6 +16,7 @@ import Icon from '@/components/Icon.vue'
 import LibraryCard from '@/components/LibraryCard.vue'
 import PosterRow from '@/components/PosterRow.vue'
 import { useChangesetPlan } from '@/composables/useChangesetPlan'
+import { invalidateAfterCacheClear } from '@/lib/cacheInvalidation'
 import { itemTitle } from '@/lib/item'
 import { useUiStore } from '@/stores/ui'
 
@@ -114,11 +115,10 @@ function clearItemCache(item: ItemSummaryDTO): void {
             `/api/items/${item.id}/cache`,
             { method: 'DELETE' },
           )
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ['items'] }),
-            queryClient.invalidateQueries({ queryKey: ['libraries'] }),
-            queryClient.invalidateQueries({ queryKey: ['home-items'] }),
-          ])
+          await invalidateAfterCacheClear(queryClient, {
+            libraryId: item.library_id,
+            deletedItemId: item.id,
+          })
           ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
         } catch (error) {
           ui.pushToast(error instanceof Error ? error.message : '删除数据库缓存失败', 'danger')
