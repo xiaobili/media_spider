@@ -1,5 +1,6 @@
 """File backups for overwrite operations (applied before destructive writes)."""
 
+import asyncio
 from pathlib import Path
 
 from sqlalchemy import select
@@ -19,9 +20,8 @@ class BackupStore:
         self, *, op_id: str | None, original_path: str, data: bytes
     ) -> Backup:
         backup_id = new_id("bak_")
-        self.backup_dir.mkdir(parents=True, exist_ok=True)
         backup_path = self.backup_dir / f"{backup_id}.bin"
-        backup_path.write_bytes(data)
+        await asyncio.to_thread(self._write_backup_file, backup_path, data)
         backup = Backup(
             id=backup_id,
             op_id=op_id,
@@ -38,6 +38,11 @@ class BackupStore:
     async def get(self, backup_id: str) -> Backup | None:
         async with self.database.session_factory() as db:
             return await db.get(Backup, backup_id)
+
+    @staticmethod
+    def _write_backup_file(path: Path, data: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
     async def cleanup_orphans(self) -> int:
         """Delete ``bak_*.bin`` files with no corresponding backup row."""

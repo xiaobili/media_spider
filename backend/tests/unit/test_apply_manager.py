@@ -200,6 +200,83 @@ async def test_fail_detects_undo_from_running_operation_payload(tmp_path) -> Non
         await database.dispose()
 
 
+async def test_fail_persists_when_writer_lock_outlives_initial_retries(
+    tmp_path,
+) -> None:
+    """The failure status must not be lost to a transient writer lock.
+
+    If persisting the terminal state gives up early, the change set stays in
+    ``applying`` forever and the UI cannot retry it.
+    """
+    from app.core.config import Settings
+    from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
+    from app.db.session import Database
+    from app.workers.apply_manager import ApplyManager
+    from sqlalchemy import text
+
+    database = Database(
+        f"sqlite+aiosqlite:///{tmp_path / 'manager-busy.db'}", busy_timeout_ms=30
+    )
+    await database.create_all()
+    release = asyncio.Event()
+    lock_held = asyncio.Event()
+    try:
+        async with database.session_factory() as db:
+            endpoint = Endpoint(
+                name="local", kind="local", base_url=str(tmp_path / "media"), root_path="/"
+            )
+            db.add(endpoint)
+            await db.flush()
+            library = Library(
+                name="Movies", endpoint_id=endpoint.id, root_path="/Movies", media_type="movie"
+            )
+            db.add(library)
+            await db.flush()
+            changeset = ChangeSet(
+                library_id=library.id, status="applying", policy="auto", stats_json={}
+            )
+            db.add(changeset)
+            await db.flush()
+            db.add(
+                ChangeOp(
+                    changeset_id=changeset.id,
+                    kind="write_text",
+                    target_path="/a.nfo",
+                    payload_json={"gate": "review"},
+                    status="pending",
+                )
+            )
+            await db.commit()
+            changeset_id = changeset.id
+
+        async def hold_lock() -> None:
+            async with database.session_factory() as blocker:
+                await blocker.execute(text("UPDATE libraries SET name = name"))
+                lock_held.set()
+                await release.wait()
+                await blocker.commit()
+
+        blocker = asyncio.create_task(hold_lock())
+        await asyncio.wait_for(lock_held.wait(), timeout=5)
+
+        manager = ApplyManager(
+            database,
+            Settings(data_dir=tmp_path / "data", secret_key="manager-secret", log_level="ERROR"),
+        )
+        fail_task = asyncio.create_task(manager._fail(changeset_id, RuntimeError("boom")))
+        await asyncio.sleep(0.9)
+        release.set()
+        await asyncio.wait_for(blocker, timeout=5)
+        await asyncio.wait_for(fail_task, timeout=15)
+
+        async with database.session_factory() as db:
+            stored = await db.get(ChangeSet, changeset_id)
+        assert stored is not None and stored.status == "partially_applied"
+    finally:
+        release.set()
+        await database.dispose()
+
+
 async def test_start_apply_waits_for_inflight_task(
     tmp_path, monkeypatch
 ) -> None:

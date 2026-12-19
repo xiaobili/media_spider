@@ -7,6 +7,7 @@ concurrently under library/endpoint write semaphores.
 
 import asyncio
 import hashlib
+import logging
 import os
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -28,7 +29,7 @@ from app.adapters.base import (
 from app.core.paths import InvalidPathError
 from app.core.time import utc_now_iso
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library, MediaFile, MediaItem
-from app.db.session import Database, retry_on_sqlite_busy
+from app.db.session import Database
 from app.domain.changeset import (
     DeleteInverse,
     InvalidInverseError,
@@ -83,6 +84,8 @@ from app.services.artifact_service import (
 )
 from app.services.backup_service import BackupStore
 from app.services.endpoint_service import build_adapter
+
+logger = logging.getLogger(__name__)
 
 BACKUP_LIMIT_BYTES = 20 * 1024 * 1024
 DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024
@@ -369,7 +372,7 @@ class ChangesetExecutor:
                                 size += len(chunk)
                                 if size > DOWNLOAD_LIMIT_BYTES:
                                     raise ExecutionError("海报超过 20MB 上限")
-                                handle.write(chunk)
+                                await asyncio.to_thread(handle.write, chunk)
                             return temp_path, size
             except httpx.TransportError as exc:
                 retry = True
@@ -715,21 +718,36 @@ class ChangesetExecutor:
                 await db.commit()
                 return operation
 
-        return await retry_on_sqlite_busy(store)
+        return await self.database.run_write(store)
 
     async def _undo_one(self, operation_id: str) -> bool:
-        operation = await self._claim_undo(operation_id)
+        try:
+            operation = await self._claim_undo(operation_id)
+        except Exception as exc:
+            await self._mark_undo_failed_safely(
+                operation_id, str(exc) or exc.__class__.__name__
+            )
+            return False
         if operation is None:
             return False
         try:
             outcome = await self._execute_inverse(operation)
         except Exception as exc:
-            await self._mark_undo_failed(
+            await self._mark_undo_failed_safely(
                 operation_id, str(exc) or exc.__class__.__name__
             )
             return False
         await self._mark_undone(operation_id, outcome)
         return True
+
+    async def _mark_undo_failed_safely(self, operation_id: str, error: str) -> None:
+        try:
+            await self._mark_undo_failed(operation_id, error)
+        except Exception:
+            logger.exception(
+                "failed to persist undo failure",
+                extra={"event": "operation.undo_fail.persist", "operation_id": operation_id},
+            )
 
     @staticmethod
     def _location_context(location: TargetLocation) -> dict[str, str]:
@@ -906,7 +924,7 @@ class ChangesetExecutor:
                 await self._update_db_paths(db, operation, forward=False)
                 await db.commit()
 
-        await retry_on_sqlite_busy(store)
+        await self.database.run_write(store)
 
     async def _mark_undo_failed(self, operation_id: str, error: str) -> None:
         async def store() -> None:
@@ -921,7 +939,7 @@ class ChangesetExecutor:
                 operation.payload_json = payload
                 await db.commit()
 
-        await retry_on_sqlite_busy(store)
+        await self.database.run_write(store)
 
     async def _finalize_undo(self, changeset_id: str) -> None:
         async def store() -> None:
@@ -943,7 +961,7 @@ class ChangesetExecutor:
                 changeset.undone_at = utc_now_iso()
                 await db.commit()
 
-        await retry_on_sqlite_busy(store)
+        await self.database.run_write(store)
 
     async def _direct_strm_content(self, payload: dict[str, Any]) -> str:
         """Resolve the provider URL for a ``direct`` STRM op at apply time."""
@@ -994,18 +1012,35 @@ class ChangesetExecutor:
                 await db.commit()
                 return operation
 
-        return await retry_on_sqlite_busy(store)
+        return await self.database.run_write(store)
 
     async def _apply_one(self, operation_id: str) -> None:
-        operation = await self._claim_apply(operation_id)
+        try:
+            operation = await self._claim_apply(operation_id)
+        except Exception as exc:
+            await self._mark_failed_safely(
+                operation_id, str(exc) or exc.__class__.__name__
+            )
+            return
         if operation is None:
             return
         try:
             result = await self._execute_apply(operation)
         except Exception as exc:
-            await self._mark_failed(operation_id, str(exc) or exc.__class__.__name__)
+            await self._mark_failed_safely(
+                operation_id, str(exc) or exc.__class__.__name__
+            )
             return
         await self._mark_applied(operation_id, result)
+
+    async def _mark_failed_safely(self, operation_id: str, error: str) -> None:
+        try:
+            await self._mark_failed(operation_id, error)
+        except Exception:
+            logger.exception(
+                "failed to persist operation failure",
+                extra={"event": "operation.fail.persist", "operation_id": operation_id},
+            )
 
     @staticmethod
     async def _file_sha256(path: Path) -> str:
@@ -1330,7 +1365,7 @@ class ChangesetExecutor:
                 await self._update_db_paths(db, operation, forward=True)
                 await db.commit()
 
-        await retry_on_sqlite_busy(store)
+        await self.database.run_write(store)
 
     async def _mark_failed(self, operation_id: str, error: str) -> None:
         async def store() -> None:
@@ -1345,7 +1380,7 @@ class ChangesetExecutor:
                 operation.payload_json = payload
                 await db.commit()
 
-        await retry_on_sqlite_busy(store)
+        await self.database.run_write(store)
 
     async def _update_db_paths(
         self, db: Any, operation: ChangeOp, *, forward: bool
@@ -1433,7 +1468,7 @@ class ChangesetExecutor:
                 changeset.applied_at = utc_now_iso()
                 await db.commit()
 
-        await retry_on_sqlite_busy(store)
+        await self.database.run_write(store)
 
     async def _load_changeset_operations(
         self, changeset_id: str

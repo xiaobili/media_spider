@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.adapters.base import close_adapter
 from app.core.config import Settings
 from app.db.models import ChangeOp, ChangeSet, Endpoint, Library
-from app.db.session import Database, retry_on_sqlite_busy
+from app.db.session import Database
 from app.pipeline.execution.status import (
     changeset_status_after_apply,
     changeset_status_after_undo,
@@ -161,7 +161,7 @@ class ApplyManager:
 
         transitioned = False
         try:
-            transitioned = await retry_on_sqlite_busy(persist)
+            transitioned = await self.database.run_write(persist)
         except Exception:
             logger.exception(
                 "failed to persist execution failure",

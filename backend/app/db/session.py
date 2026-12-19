@@ -16,12 +16,13 @@ from sqlalchemy.ext.asyncio import (
 from app.db import models  # noqa: F401  (register mappers)
 from app.db.base import Base
 
-# Design policy: retry SQLITE_BUSY up to 3 times with 50/150/400ms backoff.
+# Design policy: retry SQLITE_BUSY with exponential backoff up to ~3.6s of
+# sleeps (each attempt can additionally wait inside ``busy_timeout``).
 # ``busy_timeout`` waits for the lock, but SQLite skips the busy handler in a
 # few cases (for example, promoting a read transaction to a write one when
 # another connection committed) and a long writer in another task can outlive
 # the timeout. Retried units must open a fresh transaction and be idempotent.
-BUSY_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.15, 0.4)
+BUSY_RETRY_DELAYS: tuple[float, ...] = (0.05, 0.15, 0.4, 1.0, 2.0)
 
 
 def is_sqlite_busy(exc: BaseException) -> bool:
@@ -31,14 +32,28 @@ def is_sqlite_busy(exc: BaseException) -> bool:
     return "database is locked" in origin or "database table is locked" in origin
 
 
-async def retry_on_sqlite_busy[T](action: Callable[[], Awaitable[T]]) -> T:
-    """Run one short DB unit again when SQLite reports its single writer busy."""
+async def retry_on_sqlite_busy[T](
+    action: Callable[[], Awaitable[T]],
+    *,
+    lock: asyncio.Lock | None = None,
+) -> T:
+    """Run one short DB unit again when SQLite reports its single writer busy.
+
+    ``lock`` serializes in-process write units. Without it concurrent writers
+    wait inside SQLite's busy handler, which expires if the holding task cannot
+    resume on the event loop in time (for example during a slow synchronous
+    call) and surfaces as ``database is locked``. Waiting on an asyncio lock is
+    cooperative, so the loser only touches SQLite after the winner commits.
+    """
     attempts = len(BUSY_RETRY_DELAYS) + 1
     for attempt in range(attempts):
         if attempt:
             await asyncio.sleep(BUSY_RETRY_DELAYS[attempt - 1])
         try:
-            return await action()
+            if lock is None:
+                return await action()
+            async with lock:
+                return await action()
         except OperationalError as exc:
             if attempt == attempts - 1 or not is_sqlite_busy(exc):
                 raise
@@ -67,6 +82,11 @@ class Database:
         self.session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
             self.engine, expire_on_commit=False
         )
+        self._write_lock = asyncio.Lock()
+
+    async def run_write[T](self, action: Callable[[], Awaitable[T]]) -> T:
+        """Run one short write transaction, serialized within this process."""
+        return await retry_on_sqlite_busy(action, lock=self._write_lock)
 
     async def create_all(self) -> None:
         async with self.engine.begin() as connection:

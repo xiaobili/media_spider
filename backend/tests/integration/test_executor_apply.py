@@ -738,6 +738,50 @@ async def test_apply_waits_out_another_writer_holding_the_lock(
         await database.dispose()
 
 
+async def test_claim_failure_marks_only_that_operation_failed(
+    database: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A busy error while claiming one operation must not abort the change set."""
+    from sqlalchemy.exc import OperationalError
+
+    media = tmp_path / "media"
+    write(media / "Movies" / "Good" / "old.mkv")
+    write(media / "Movies" / "Bad" / "old.mkv")
+    library_id = await seed(database, media)
+    await add_movie(database, library_id, name="Good", file_path="/Good/old.mkv")
+    await add_movie(database, library_id, name="Bad", file_path="/Bad/old.mkv")
+    changeset_id = await plan(database, library_id)
+    executor = await make_executor(database, library_id, tmp_path / "backups")
+
+    async with database.session_factory() as db:
+        operations = await get_operations(db, changeset_id)
+    failing_id = next(op.id for op in operations if op.target_path and "/Bad" in op.target_path)
+    original = executor._claim_apply
+
+    async def claim(operation_id: str):
+        if operation_id == failing_id:
+            raise OperationalError(
+                "UPDATE change_ops",
+                {},
+                Exception("database is locked"),
+            )
+        return await original(operation_id)
+
+    monkeypatch.setattr(executor, "_claim_apply", claim)
+
+    await executor.apply(changeset_id)
+
+    async with database.session_factory() as db:
+        changeset = await db.get(ChangeSet, changeset_id)
+        operations = await get_operations(db, changeset_id)
+    assert changeset is not None and changeset.status == "partially_applied"
+    failed = [op for op in operations if op.id == failing_id]
+    assert len(failed) == 1
+    assert failed[0].status == "failed"
+    assert "database is locked" in (failed[0].error or "")
+    assert any(op.status == "applied" for op in operations)
+
+
 async def test_write_text_dateadded_only_change_is_skipped(
     database: Database, tmp_path: Path
 ) -> None:
