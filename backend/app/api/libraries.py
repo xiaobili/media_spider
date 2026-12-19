@@ -14,6 +14,7 @@ from app.api.deps import (
 )
 from app.api.mappers import run_accepted
 from app.api.schemas import (
+    CacheDeleteDTO,
     LibraryCreateDTO,
     LibraryDTO,
     LibraryRunCreateDTO,
@@ -30,7 +31,7 @@ from app.core.config import Settings
 from app.core.errors import NotFoundError, ValidationError
 from app.db.models import Endpoint, Library, NamingTemplate
 from app.domain.enums import MediaType
-from app.services import library_service, run_service
+from app.services import cache_service, library_service, run_service
 from app.services.library_service import LibraryStats
 
 router = APIRouter(prefix="/api/libraries", tags=["libraries"])
@@ -233,6 +234,19 @@ async def delete_library(
     if scheduler is not None:
         scheduler.remove_library(library_id)
     return Response(status_code=204)
+
+
+@router.delete("/{library_id}/cache", response_model=CacheDeleteDTO)
+async def clear_library_cache(
+    library_id: str,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> CacheDeleteDTO:
+    result = await cache_service.clear_library_cache(db, library_id)
+    return CacheDeleteDTO(
+        deleted_items=result.deleted_items,
+        deleted_overrides=result.deleted_overrides,
+    )
 
 
 @router.post("/{library_id}/test", response_model=LibraryTestDTO)

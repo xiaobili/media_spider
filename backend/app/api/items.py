@@ -16,6 +16,7 @@ from app.api.deps import (
 )
 from app.api.mappers import change_op_to_dto, changeset_summary_to_dto, run_accepted
 from app.api.schemas import (
+    CacheDeleteDTO,
     CandidateDTO,
     ChangeSetAckDTO,
     FileRoleLiteral,
@@ -49,7 +50,7 @@ from app.domain.enums import ItemKind, ItemStatus, MediaType, RunKind
 from app.pipeline.scraper import Scraper
 from app.providers.base import CandidateData, ScrapeQuery
 from app.providers.registry import build_providers, close_providers
-from app.services import changeset_service, item_service, run_service
+from app.services import cache_service, changeset_service, item_service, run_service
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -397,6 +398,19 @@ async def restore_item(
     item = await item_service.restore_item(db, item_id)
     library = await _get_library(db, item.library_id)
     return await _detail(db, item, library)
+
+
+@router.delete("/{item_id}/cache", response_model=CacheDeleteDTO)
+async def clear_item_cache(
+    item_id: str,
+    context: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_db_session),
+) -> CacheDeleteDTO:
+    result = await cache_service.clear_item_cache(db, item_id)
+    return CacheDeleteDTO(
+        deleted_items=result.deleted_items,
+        deleted_overrides=result.deleted_overrides,
+    )
 
 
 @router.post("/{item_id}/rescrape", response_model=RunAcceptedDTO, status_code=202)

@@ -1,8 +1,11 @@
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests.api.test_items import _insert_file, _insert_item
 
 
 @pytest.fixture
@@ -176,3 +179,147 @@ def test_endpoint_in_use_cannot_be_deleted(
     client.delete(f"/api/libraries/{library['id']}", headers=auth_headers)
     allowed = client.delete(f"/api/endpoints/{endpoint_id}", headers=auth_headers)
     assert allowed.status_code == 204
+
+
+def test_clear_library_cache_deletes_only_target_library(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    other = _create_library(
+        client,
+        auth_headers,
+        library["endpoint_id"],
+        name="电影库",
+        root_path="/Movies",
+        media_type="movie",
+    )
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="繁花",
+        year=2023,
+        status="matched",
+        match_provider="tmdb",
+        match_id="1",
+    )
+    episode = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/e01.mkv",
+        parent_id=show,
+        season=1,
+        episode=1,
+        status="matched",
+    )
+    other_item = _insert_item(
+        settings.db_path,
+        other["id"],
+        kind="movie",
+        path="/Movies/other.mkv",
+        title="其他电影",
+        status="matched",
+    )
+    _insert_file(settings.db_path, episode, "/Show/e01.mkv")
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        connection.executemany(
+            "INSERT INTO overrides (id, library_id, fingerprint, provider, provider_id, "
+            "payload_json, created_at, updated_at) VALUES (?, ?, ?, 'tmdb', '1', '{}', "
+            "'2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z')",
+            [
+                ("ovr_lib", library["library_id"], "fp_lib"),
+                ("ovr_other", other["id"], "fp_other"),
+            ],
+        )
+        connection.execute(
+            "INSERT INTO provider_cache (id, provider, cache_kind, query_hash, "
+            "payload_json, fetched_at, expires_at) VALUES ('pc_test', 'tmdb', "
+            "'search_tv', 'h', '{}', '2026-12-10T00:00:00.000Z', "
+            "'2099-01-01T00:00:00.000Z')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    response = client.delete(
+        f"/api/libraries/{library['library_id']}/cache", headers=auth_headers
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 2, "deleted_overrides": 1}
+    assert client.get(f"/api/libraries/{library['library_id']}").status_code == 200
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        assert connection.execute(
+            "SELECT id FROM media_items ORDER BY id"
+        ).fetchall() == [(other_item,)]
+        assert connection.execute("SELECT id FROM media_files").fetchall() == []
+        assert connection.execute(
+            "SELECT id FROM overrides ORDER BY id"
+        ).fetchall() == [("ovr_other",)]
+        assert connection.execute(
+            "SELECT COUNT(*) FROM provider_cache"
+        ).fetchone() == (1,)
+    finally:
+        connection.close()
+
+
+def test_clear_library_cache_rejects_busy_and_validates_request(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="剧集",
+        status="matched",
+    )
+    no_csrf = client.delete(f"/api/libraries/{library['library_id']}/cache")
+    assert no_csrf.status_code == 403
+    assert no_csrf.json()["code"] == "CSRF_INVALID"
+
+    missing = client.delete("/api/libraries/lib_missing/cache", headers=auth_headers)
+    assert missing.status_code == 404
+
+    connection = sqlite3.connect(settings.db_path)
+    try:
+        connection.execute(
+            "INSERT INTO runs (id, library_id, kind, scan_mode, status, stats_json, "
+            "created_at) VALUES ('run_test', ?, 'identify', 'incremental', 'running', "
+            "'{}', '2026-12-10T00:00:00.000Z')",
+            (library["library_id"],),
+        )
+        connection.commit()
+        blocked_run = client.delete(
+            f"/api/libraries/{library['library_id']}/cache", headers=auth_headers
+        )
+        assert blocked_run.status_code == 409
+        assert blocked_run.json()["code"] == "LIBRARY_BUSY"
+
+        connection.execute("UPDATE runs SET status = 'completed'")
+        connection.execute(
+            "INSERT INTO change_sets (id, library_id, status, policy, stats_json, "
+            "created_at) VALUES ('cs_test', ?, 'applying', 'review_all', '{}', "
+            "'2026-12-10T00:00:00.000Z')",
+            (library["library_id"],),
+        )
+        connection.commit()
+        blocked_apply = client.delete(
+            f"/api/libraries/{library['library_id']}/cache", headers=auth_headers
+        )
+        assert blocked_apply.status_code == 409
+        assert blocked_apply.json()["code"] == "LIBRARY_BUSY"
+        assert connection.execute(
+            "SELECT COUNT(*) FROM media_items WHERE id = ?", (item_id,)
+        ).fetchone() == (1,)
+    finally:
+        connection.close()

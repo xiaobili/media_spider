@@ -23,6 +23,24 @@
         "title": "AuthSessionDTO",
         "type": "object"
       },
+      "CacheDeleteDTO": {
+        "properties": {
+          "deleted_items": {
+            "title": "Deleted Items",
+            "type": "integer"
+          },
+          "deleted_overrides": {
+            "title": "Deleted Overrides",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted_items",
+          "deleted_overrides"
+        ],
+        "title": "CacheDeleteDTO",
+        "type": "object"
+      },
       "CandidateDTO": {
         "properties": {
           "id": {
@@ -5222,6 +5240,48 @@
         ]
       }
     },
+    "/api/items/{item_id}/cache": {
+      "delete": {
+        "operationId": "clear_item_cache_api_items__item_id__cache_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheDeleteDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clear Item Cache",
+        "tags": [
+          "items"
+        ]
+      }
+    },
     "/api/items/{item_id}/history": {
       "get": {
         "operationId": "get_item_history_api_items__item_id__history_get",
@@ -5873,6 +5933,48 @@
           }
         },
         "summary": "Update Library",
+        "tags": [
+          "libraries"
+        ]
+      }
+    },
+    "/api/libraries/{library_id}/cache": {
+      "delete": {
+        "operationId": "clear_library_cache_api_libraries__library_id__cache_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "library_id",
+            "required": true,
+            "schema": {
+              "title": "Library Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CacheDeleteDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clear Library Cache",
         "tags": [
           "libraries"
         ]

@@ -1,9 +1,80 @@
 import sqlite3
 from typing import Any
 
+from app.domain.enums import MediaType
+from app.pipeline.scraper import override_fingerprint
 from fastapi.testclient import TestClient
 
-from tests.api.test_items import _insert_item
+from tests.api.test_items import _insert_file, _insert_item
+
+
+def _execute(
+    db_path: Any, statement: str, params: tuple[Any, ...] = ()
+) -> list[tuple[Any, ...]]:
+    connection = sqlite3.connect(db_path)
+    try:
+        cursor = connection.execute(statement, params)
+        rows = cursor.fetchall()
+        connection.commit()
+        return rows
+    finally:
+        connection.close()
+
+
+def _insert_candidate(
+    db_path: Any, item_id: str, candidate_id: str = "cand_test"
+) -> None:
+    _execute(
+        db_path,
+        "INSERT INTO candidates (id, item_id, provider, provider_id, score, "
+        "feature_json, raw_json, selected, created_at) VALUES (?, ?, 'tmdb', '1', 95, "
+        "'{}', '{}', 1, '2026-12-10T00:00:00.000Z')",
+        (candidate_id, item_id),
+    )
+
+
+def _insert_override(
+    db_path: Any, library_id: str, fingerprint: str, override_id: str = "ovr_test"
+) -> None:
+    _execute(
+        db_path,
+        "INSERT INTO overrides (id, library_id, fingerprint, provider, provider_id, "
+        "payload_json, created_at, updated_at) VALUES (?, ?, ?, 'tmdb', '1', '{}', "
+        "'2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z')",
+        (override_id, library_id, fingerprint),
+    )
+
+
+def _insert_run(
+    db_path: Any,
+    library_id: str,
+    *,
+    run_id: str = "run_test",
+    status: str = "queued",
+    scope_item_id: str | None = None,
+) -> None:
+    _execute(
+        db_path,
+        "INSERT INTO runs (id, library_id, kind, scan_mode, scope_item_id, status, "
+        "stats_json, created_at) VALUES (?, ?, 'identify', 'incremental', ?, ?, '{}', "
+        "'2026-12-10T00:00:00.000Z')",
+        (run_id, library_id, scope_item_id, status),
+    )
+
+
+def _insert_changeset(
+    db_path: Any,
+    library_id: str,
+    *,
+    changeset_id: str = "cs_action",
+    status: str = "planned",
+) -> None:
+    _execute(
+        db_path,
+        "INSERT INTO change_sets (id, library_id, status, policy, stats_json, created_at) "
+        "VALUES (?, ?, ?, 'review_all', '{}', '2026-12-10T00:00:00.000Z')",
+        (changeset_id, library_id, status),
+    )
 
 
 def _statuses(db_path: Any, item_ids: list[str]) -> dict[str, tuple[str, str | None]]:
@@ -594,3 +665,220 @@ def test_item_history_paginates_changesets(
     assert response.status_code == 200, response.text
     body = response.json()
     assert [entry["changeset"]["id"] for entry in body["entries"]] == ["cs_a"]
+
+
+def test_clear_movie_cache_deletes_files_candidates_and_override(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    movie = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/电影 (2024).mkv",
+        title="电影",
+        year=2024,
+        status="matched",
+        match_provider="tmdb",
+        match_id="1",
+    )
+    _insert_file(settings.db_path, movie, "/Movies/电影 (2024).mkv")
+    _insert_candidate(settings.db_path, movie)
+    fingerprint = override_fingerprint(
+        library["library_id"], MediaType.MOVIE, "电影", 2024, 100
+    )
+    _insert_override(settings.db_path, library["library_id"], fingerprint)
+    _execute(
+        settings.db_path,
+        "INSERT INTO provider_cache (id, provider, cache_kind, query_hash, payload_json, "
+        "fetched_at, expires_at) VALUES ('pc_test', 'tmdb', 'search_movie', 'h', '{}', "
+        "'2026-12-10T00:00:00.000Z', '2099-01-01T00:00:00.000Z')",
+    )
+
+    response = client.delete(f"/api/items/{movie}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 1, "deleted_overrides": 1}
+    for table in ("media_items", "media_files", "candidates", "overrides"):
+        assert _execute(settings.db_path, f"SELECT COUNT(*) FROM {table}")[0][0] == 0
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM provider_cache")[0][0] == 1
+
+
+def test_clear_tv_cache_cascades_subtree_and_keeps_history_and_others(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="繁花",
+        year=2023,
+        status="matched",
+        match_provider="tmdb",
+        match_id="1",
+    )
+    season = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="season",
+        path="/Show/Season 01",
+        parent_id=show,
+        season=1,
+        status="matched",
+    )
+    episode = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/Season 01/e01.mkv",
+        parent_id=season,
+        season=1,
+        episode=1,
+        status="matched",
+    )
+    other = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Other",
+        title="其他",
+        year=2024,
+        status="matched",
+    )
+    _insert_file(settings.db_path, episode, "/Show/Season 01/e01.mkv")
+    _insert_candidate(settings.db_path, show)
+    fingerprint = override_fingerprint(
+        library["library_id"], MediaType.TV, "繁花", 2023, None
+    )
+    other_fingerprint = override_fingerprint(
+        library["library_id"], MediaType.TV, "其他", 2024, None
+    )
+    _insert_override(settings.db_path, library["library_id"], fingerprint, "ovr_show")
+    _insert_override(
+        settings.db_path, library["library_id"], other_fingerprint, "ovr_other"
+    )
+    _insert_changeset(settings.db_path, library["library_id"])
+    _execute(
+        settings.db_path,
+        "INSERT INTO change_ops (id, changeset_id, item_id, kind, role, source_path, "
+        "target_path, payload_json, status, created_at, updated_at) VALUES "
+        "('op_test', 'cs_action', ?, 'move', 'video', '/src.mkv', '/Show', '{}', "
+        "'pending', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z')",
+        (show,),
+    )
+    _insert_run(
+        settings.db_path,
+        library["library_id"],
+        scope_item_id=show,
+        status="completed",
+    )
+
+    response = client.delete(f"/api/items/{show}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 3, "deleted_overrides": 1}
+    remaining = _execute(settings.db_path, "SELECT id FROM media_items ORDER BY id")
+    assert [row[0] for row in remaining] == [other]
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM media_files")[0][0] == 0
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM candidates")[0][0] == 0
+    assert _execute(settings.db_path, "SELECT id FROM overrides ORDER BY id") == [
+        ("ovr_other",)
+    ]
+    assert _execute(settings.db_path, "SELECT item_id FROM change_ops") == [(None,)]
+    assert _execute(settings.db_path, "SELECT scope_item_id FROM runs") == [(None,)]
+
+
+def test_clear_episode_cache_deletes_only_episode(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    show = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="tv",
+        path="/Show",
+        title="剧集",
+        status="matched",
+    )
+    season = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="season",
+        path="/Show/Season 01",
+        parent_id=show,
+        season=1,
+        status="matched",
+    )
+    episode = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="episode",
+        path="/Show/Season 01/e01.mkv",
+        parent_id=season,
+        season=1,
+        episode=1,
+        status="matched",
+    )
+
+    response = client.delete(f"/api/items/{episode}/cache", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"deleted_items": 1, "deleted_overrides": 0}
+    remaining = {
+        row[0] for row in _execute(settings.db_path, "SELECT id FROM media_items")
+    }
+    assert remaining == {show, season}
+
+
+def test_clear_item_cache_rejects_active_run_and_applying_changeset(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    settings: Any,
+    library: dict[str, str],
+) -> None:
+    item_id = _insert_item(
+        settings.db_path,
+        library["library_id"],
+        kind="movie",
+        path="/Movies/movie.mkv",
+        title="电影",
+        status="matched",
+    )
+    _insert_run(settings.db_path, library["library_id"], status="queued")
+
+    blocked_run = client.delete(f"/api/items/{item_id}/cache", headers=auth_headers)
+
+    assert blocked_run.status_code == 409
+    assert blocked_run.json()["code"] == "LIBRARY_BUSY"
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM media_items")[0][0] == 1
+
+    _execute(settings.db_path, "UPDATE runs SET status = 'completed'")
+    _insert_changeset(settings.db_path, library["library_id"], status="applying")
+
+    blocked_apply = client.delete(f"/api/items/{item_id}/cache", headers=auth_headers)
+
+    assert blocked_apply.status_code == 409
+    assert blocked_apply.json()["code"] == "LIBRARY_BUSY"
+    assert _execute(settings.db_path, "SELECT COUNT(*) FROM media_items")[0][0] == 1
+
+
+def test_clear_item_cache_requires_csrf_and_reports_missing(
+    client: TestClient,
+    auth_headers: dict[str, str],
+    library: dict[str, str],
+) -> None:
+    no_csrf = client.delete("/api/items/item_missing/cache")
+    assert no_csrf.status_code == 403
+    assert no_csrf.json()["code"] == "CSRF_INVALID"
+
+    missing = client.delete("/api/items/item_missing/cache", headers=auth_headers)
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "NOT_FOUND"

@@ -356,6 +356,11 @@ class LibraryTestDTO(BaseModel):
     message: str | None
 
 
+class CacheDeleteDTO(BaseModel):
+    deleted_items: int
+    deleted_overrides: int
+
+
 def _normalized_path(value: str) -> str:
     from app.core.paths import InvalidPathError, normalize_logical_path
 
