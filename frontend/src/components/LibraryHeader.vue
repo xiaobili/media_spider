@@ -16,6 +16,7 @@ const emit = defineEmits<{
   test: []
   edit: []
   delete: []
+  clearCache: []
   openReview: []
 }>()
 
@@ -123,6 +124,9 @@ onBeforeUnmount(() => document.removeEventListener('click', closeMenus))
             </button>
             <button class="menu-row" type="button" @click="moreMenu = false; emit('test')">
               <Icon name="link" :size="15" /> 测试连接
+            </button>
+            <button class="menu-row" type="button" @click="moreMenu = false; emit('clearCache')">
+              <Icon name="trash" :size="15" /> 删除数据库缓存
             </button>
             <div class="my-1 h-px bg-white/8"></div>
             <button class="menu-row text-error" type="button" @click="moreMenu = false; emit('delete')">

@@ -388,6 +388,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/items/{item_id}/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Clear Item Cache */
+        delete: operations["clear_item_cache_api_items__item_id__cache_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/items/{item_id}/history": {
         parameters: {
             query?: never;
@@ -576,6 +593,23 @@ export interface paths {
         head?: never;
         /** Update Library */
         patch: operations["update_library_api_libraries__library_id__patch"];
+        trace?: never;
+    };
+    "/api/libraries/{library_id}/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Clear Library Cache */
+        delete: operations["clear_library_cache_api_libraries__library_id__cache_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/libraries/{library_id}/runs": {
@@ -862,6 +896,13 @@ export interface components {
             /** Expires At */
             expires_at: string;
             user: components["schemas"]["UserDTO"];
+        };
+        /** CacheDeleteDTO */
+        CacheDeleteDTO: {
+            /** Deleted Items */
+            deleted_items: number;
+            /** Deleted Overrides */
+            deleted_overrides: number;
         };
         /** CandidateDTO */
         CandidateDTO: {
@@ -2881,6 +2922,37 @@ export interface operations {
             };
         };
     };
+    clear_item_cache_api_items__item_id__cache_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheDeleteDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_item_history_api_items__item_id__history_get: {
         parameters: {
             query?: {
@@ -3320,6 +3392,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LibraryDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clear_library_cache_api_libraries__library_id__cache_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                library_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheDeleteDTO"];
                 };
             };
             /** @description Validation Error */

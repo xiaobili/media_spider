@@ -10,7 +10,12 @@ import {
   useLibraryItemsQuery,
   useLibraryQuery,
 } from '@/api/queries'
-import type { ItemSummaryDTO, RunAcceptedDTO, RunDTO } from '@/api/types'
+import type {
+  CacheDeleteDTO,
+  ItemSummaryDTO,
+  RunAcceptedDTO,
+  RunDTO,
+} from '@/api/types'
 import ChangesetDrawer from '@/components/ChangesetDrawer.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import Icon from '@/components/Icon.vue'
@@ -22,6 +27,7 @@ import PosterGrid from '@/components/PosterGrid.vue'
 import SelectionBar from '@/components/SelectionBar.vue'
 import { useChangesetPlan } from '@/composables/useChangesetPlan'
 import { useDebounce } from '@/composables/useDebounce'
+import { itemTitle } from '@/lib/item'
 import {
   filterItems,
   type LibraryFilter,
@@ -182,6 +188,56 @@ function deleteLibrary(): void {
   })
 }
 
+function clearLibraryCache(): void {
+  if (!library.value) return
+  ui.openConfirm({
+    title: '删除数据库缓存？',
+    text: '将删除该媒体库在本地数据库中的条目、文件、匹配候选及人工匹配记录，不会删除端点或磁盘上的媒体文件；下次识别将重新扫描。',
+    confirmLabel: '删除缓存',
+    danger: true,
+    onConfirm: () => {
+      void (async () => {
+        try {
+          const result = await apiRequest<CacheDeleteDTO>(
+            `/api/libraries/${libraryId.value}/cache`,
+            { method: 'DELETE' },
+          )
+          await invalidateAll()
+          await queryClient.invalidateQueries({ queryKey: ['home-items'] })
+          clearSelection()
+          ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
+        } catch (error) {
+          ui.pushToast(error instanceof Error ? error.message : '删除数据库缓存失败', 'danger')
+        }
+      })()
+    },
+  })
+}
+
+function clearItemCache(item: ItemSummaryDTO): void {
+  ui.openConfirm({
+    title: `删除「${itemTitle(item)}」的数据库缓存？`,
+    text: '将删除该条目及其单集在本地数据库中的记录、匹配候选及人工匹配记录，不会删除端点或磁盘上的媒体文件；下次识别将重新扫描。',
+    confirmLabel: '删除缓存',
+    danger: true,
+    onConfirm: () => {
+      void (async () => {
+        try {
+          const result = await apiRequest<CacheDeleteDTO>(
+            `/api/items/${item.id}/cache`,
+            { method: 'DELETE' },
+          )
+          await invalidateAll()
+          await queryClient.invalidateQueries({ queryKey: ['home-items'] })
+          ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
+        } catch (error) {
+          ui.pushToast(error instanceof Error ? error.message : '删除数据库缓存失败', 'danger')
+        }
+      })()
+    },
+  })
+}
+
 async function planItems(itemIds: string[]): Promise<void> {
   if (!itemIds.length) return
   const changeset = await planChangeset(libraryId.value, itemIds)
@@ -235,6 +291,7 @@ function handleAction(payload: { type: string; item: ItemSummaryDTO }): void {
   else if (type === 'scan') void scanItem(item)
   else if (type === 'rescrape') void rescrapeItem(item)
   else if (type === 'plan') void planItems([item.id])
+  else if (type === 'clearCache') clearItemCache(item)
   else if (type === 'ignore') void ignoreItem(item)
   else if (type === 'rename') {
     void router.push({ name: 'item', params: { itemId: item.id } })
@@ -346,6 +403,7 @@ watch(libraryId, () => {
         @test="testLibrary"
         @edit="editLibrary"
         @delete="deleteLibrary"
+        @clear-cache="clearLibraryCache"
         @open-review="openReview"
       />
 

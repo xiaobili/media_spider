@@ -49,3 +49,19 @@ describe('PosterCard rating', () => {
     ).not.toContain('★')
   })
 })
+
+describe('PosterCard actions', () => {
+  it('emits clearCache from the more menu', async () => {
+    const wrapper = mount(PosterCard, { props: { item: item() } })
+    await wrapper.find('button[aria-label^="更多操作"]').trigger('click')
+    const button = wrapper
+      .findAll('button')
+      .find((entry) => entry.text().includes('删除数据库缓存'))
+    expect(button).toBeDefined()
+    await button!.trigger('click')
+    expect(wrapper.emitted('action')?.[0]?.[0]).toEqual({
+      type: 'clearCache',
+      item: expect.objectContaining({ id: 'item_1' }),
+    })
+  })
+})

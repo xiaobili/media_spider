@@ -12,6 +12,7 @@ import {
   useSettingsQuery,
 } from '@/api/queries'
 import type {
+  CacheDeleteDTO,
   ChangeSetAckDTO,
   ItemDetailDTO,
   MatchChoice,
@@ -243,6 +244,36 @@ async function toggleIgnore(): Promise<void> {
   }
 }
 
+function clearItemCache(): void {
+  const current = item.value
+  if (!current) return
+  ui.openConfirm({
+    title: `删除「${itemTitle(current)}」的数据库缓存？`,
+    text: '将删除该条目及其单集在本地数据库中的记录、匹配候选及人工匹配记录，不会删除端点或磁盘上的媒体文件；下次识别将重新扫描。',
+    confirmLabel: '删除缓存',
+    danger: true,
+    onConfirm: () => {
+      void (async () => {
+        try {
+          const result = await apiRequest<CacheDeleteDTO>(
+            `/api/items/${current.id}/cache`,
+            { method: 'DELETE' },
+          )
+          await invalidateItem()
+          await queryClient.invalidateQueries({ queryKey: ['home-items'] })
+          ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
+          await router.push({
+            name: 'library',
+            params: { libraryId: current.library_id },
+          })
+        } catch (error) {
+          ui.pushToast(error instanceof Error ? error.message : '删除数据库缓存失败', 'danger')
+        }
+      })()
+    },
+  })
+}
+
 async function applyItem(action: 'apply' | 'undo'): Promise<void> {
   if (!item.value) return
   try {
@@ -425,6 +456,14 @@ function openEpisode(episodeId: string): void {
               >
                 <Icon :name="item.status === 'ignored' ? 'refresh' : 'x'" :size="16" />
                 {{ item.status === 'ignored' ? '恢复条目' : '忽略条目' }}
+              </button>
+              <button
+                v-if="item.kind === 'movie' || item.kind === 'tv'"
+                class="btn btn-outline btn-sm text-error"
+                type="button"
+                @click="clearItemCache"
+              >
+                <Icon name="trash" :size="16" /> 删除数据库缓存
               </button>
             </div>
           </div>

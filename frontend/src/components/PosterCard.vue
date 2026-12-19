@@ -150,6 +150,9 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
       <button class="menu-row" type="button" @click="run('plan')">
         <Icon name="arrowDown" :size="15" /> 生成变更单
       </button>
+      <button class="menu-row" type="button" @click="run('clearCache')">
+        <Icon name="trash" :size="15" /> 删除数据库缓存
+      </button>
       <div class="my-1 h-px bg-white/8"></div>
       <button class="menu-row text-error" type="button" @click="run('ignore')">
         <Icon name="x" :size="15" /> 忽略条目

@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { apiRequest } from '@/api/client'
 import { useLibrariesQuery } from '@/api/queries'
 import type {
+  CacheDeleteDTO,
   ItemSummaryDTO,
   PageOf,
   RunAcceptedDTO,
@@ -15,6 +16,7 @@ import Icon from '@/components/Icon.vue'
 import LibraryCard from '@/components/LibraryCard.vue'
 import PosterRow from '@/components/PosterRow.vue'
 import { useChangesetPlan } from '@/composables/useChangesetPlan'
+import { itemTitle } from '@/lib/item'
 import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()
@@ -99,12 +101,40 @@ async function ignoreItem(item: ItemSummaryDTO): Promise<void> {
   }
 }
 
+function clearItemCache(item: ItemSummaryDTO): void {
+  ui.openConfirm({
+    title: `删除「${itemTitle(item)}」的数据库缓存？`,
+    text: '将删除该条目及其单集在本地数据库中的记录、匹配候选及人工匹配记录，不会删除端点或磁盘上的媒体文件；下次识别将重新扫描。',
+    confirmLabel: '删除缓存',
+    danger: true,
+    onConfirm: () => {
+      void (async () => {
+        try {
+          const result = await apiRequest<CacheDeleteDTO>(
+            `/api/items/${item.id}/cache`,
+            { method: 'DELETE' },
+          )
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['items'] }),
+            queryClient.invalidateQueries({ queryKey: ['libraries'] }),
+            queryClient.invalidateQueries({ queryKey: ['home-items'] }),
+          ])
+          ui.pushToast(`已删除 ${result.deleted_items} 个条目的数据库缓存`, 'success')
+        } catch (error) {
+          ui.pushToast(error instanceof Error ? error.message : '删除数据库缓存失败', 'danger')
+        }
+      })()
+    },
+  })
+}
+
 function handleAction(payload: { type: string; item: ItemSummaryDTO }): void {
   const { type, item } = payload
   if (type === 'open') openItem(item)
   else if (type === 'scan') void startItemAction('scan', item)
   else if (type === 'rescrape') void startItemAction('rescrape', item)
   else if (type === 'plan') void planItem(item)
+  else if (type === 'clearCache') clearItemCache(item)
   else if (type === 'ignore') void ignoreItem(item)
   else if (type === 'rename') {
     void router.push({ name: 'item', params: { itemId: item.id } })
